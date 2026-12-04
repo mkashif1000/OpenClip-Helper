@@ -1,7 +1,7 @@
 {
   "name": "openclip-helper",
   "productName": "OpenClip Helper",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Gets videos from YouTube, TikTok and Instagram links for OpenClip",
   "author": "OpenClip",
   "license": "MIT",
@@ -43,7 +43,7 @@
           ]
         }
       ],
-      "icon": "assets/icon.png"
+      "icon": "assets/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -67,6 +67,12 @@
         "owner": "mkashif1000",
         "repo": "OpenClip-Helper",
         "releaseType": "release"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "assets/icon.ico",
+        "to": "icon.ico"
       }
     ]
   },

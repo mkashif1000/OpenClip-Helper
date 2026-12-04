@@ -33,8 +33,18 @@
 
 !macro customInstall
   ${if} $MakeDesktopShortcut == ${BST_CHECKED}
-    CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0
+    CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$appExe" "" "$INSTDIR\resources\icon.ico" 0 "" "" "${APP_DESCRIPTION}"
+    # Same app id as the window, so Windows shows one taskbar button with the app's icon.
+    WinShell::SetLnkAUMI "$DESKTOP\${SHORTCUT_NAME}.lnk" "${APP_ID}"
   ${endif}
+  # Start menu shortcut, made again on every install and update with its icon set to the app's .ico:
+  # Windows takes the taskbar icon from this shortcut (it matches the window by app id), and an older
+  # shortcut kept from a previous version showed a blank page.
+  CreateShortCut "$newStartMenuLink" "$appExe" "" "$INSTDIR\resources\icon.ico" 0 "" "" "${APP_DESCRIPTION}"
+  ClearErrors
+  WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
+  # Refresh icons (a reinstall over an older version can leave a blank icon cached).
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro customUnInstall

@@ -185,6 +185,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         job.error = (r.error || job.log.filter((l) => /ERROR/.test(l)).pop()?.replace(/^ERROR:\s*(\[[^\]]+\]\s*\S+:\s*)?/, '') || `yt-dlp stopped (code ${r.code}).`);
         job.finishedAt = Date.now();
         saveHistory();
+        cleanup(job); // a failed download can't be continued: free the space now
         return;
       }
       job.file = media[0];
@@ -243,8 +244,14 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     return job;
   }
 
+  /** Delete a download's temp folder; Windows may hold the file for a moment after yt-dlp stops, so try again a few times. */
+  function removeDir(dir, tries = 8) {
+    if (!dir) return;
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* in use */ }
+    if (existsSync(dir) && tries > 1) setTimeout(() => removeDir(dir, tries - 1), 1500).unref?.();
+  }
   function cleanup(job) {
-    try { rmSync(job.dir, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(job.dir);
     job.dir = ''; job.file = '';
   }
   // Videos the website never picked up are removed after two hours; the list keeps the last 40.
@@ -256,6 +263,22 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     if (old.length) saveHistory();
   }, 10 * 60e3);
   sweep.unref?.();
+
+  // Partial downloads left behind (the app was closed mid-download, or an old version): removed once they are 6 hours old.
+  const ORPHAN_AGE = 6 * 3600e3;
+  const sweepOrphans = () => {
+    const mine = new Set([...jobs.values()].map((j) => j.dir).filter(Boolean));
+    try {
+      for (const name of readdirSync(tmpdir())) {
+        if (!name.startsWith('openclip-link-')) continue;
+        const dir = join(tmpdir(), name);
+        try { if (!mine.has(dir) && Date.now() - statSync(dir).mtimeMs > ORPHAN_AGE) rmSync(dir, { recursive: true, force: true }); } catch { /* in use */ }
+      }
+    } catch { /* no temp folder */ }
+  };
+  sweepOrphans();
+  const orphanTimer = setInterval(sweepOrphans, 3600e3);
+  orphanTimer.unref?.();
 
   /** Thumbnails of videos looked up with /info, served by /thumb so OpenClip can show them (its page blocks other sites' images). */
   const thumbs = new Map();
@@ -441,7 +464,8 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         saveHistory();
         killTree(job.proc);
         job.wake?.();
-        setTimeout(() => cleanup(job), 1500);
+        // The partial download is deleted (Stop keeps it; Cancel doesn't).
+        setTimeout(() => cleanup(job), 800);
         return send(res, 200, publicJob(job));
       }
       if (post && (m[2] === '/remove' || m[2] === '/delete')) {
@@ -505,6 +529,6 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         });
       });
     },
-    close() { clearInterval(sweep); server.close(); for (const j of jobs.values()) { try { j.proc?.kill(); } catch { /* gone */ } if (j.dir) cleanup(j); } },
+    close() { clearInterval(sweep); clearInterval(orphanTimer); server.close(); for (const j of jobs.values()) { killTree(j.proc); if (j.dir) cleanup(j); } },
   };
 }

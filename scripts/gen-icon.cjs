@@ -40,4 +40,20 @@ const out = join(__dirname, '..', 'assets');
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'icon.png'), draw(256));
 writeFileSync(join(out, 'tray.png'), draw(32));
+
+// Windows icon (.ico) with every size Windows asks for (taskbar, title bar, Start, desktop), each drawn at its size.
+const sizes = [16, 20, 24, 32, 40, 48, 64, 256];
+const pngs = sizes.map(draw);
+const head = Buffer.alloc(6 + 16 * sizes.length);
+head.writeUInt16LE(0, 0); head.writeUInt16LE(1, 2); head.writeUInt16LE(sizes.length, 4);
+let offset = head.length;
+sizes.forEach((s, i) => {
+  const e = 6 + 16 * i;
+  head.writeUInt8(s >= 256 ? 0 : s, e); head.writeUInt8(s >= 256 ? 0 : s, e + 1);
+  head.writeUInt8(0, e + 2); head.writeUInt8(0, e + 3);
+  head.writeUInt16LE(1, e + 4); head.writeUInt16LE(32, e + 6);
+  head.writeUInt32LE(pngs[i].length, e + 8); head.writeUInt32LE(offset, e + 12);
+  offset += pngs[i].length;
+});
+writeFileSync(join(out, 'icon.ico'), Buffer.concat([head, ...pngs]));
 console.log('icons written to', out);

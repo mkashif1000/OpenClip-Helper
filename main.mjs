@@ -14,10 +14,12 @@ const { autoUpdater } = updater;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ICON = join(here, 'assets', 'icon.png');
+// Windows draws the taskbar and title bar from the .ico (sharp at every size); notifications use the PNG.
+const WIN_ICON = process.platform === 'win32' ? join(here, 'assets', 'icon.ico') : ICON;
 const TRAY = join(here, 'assets', 'tray.png');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
-app.setAppUserModelId('app.openclip.helper');
+app.setAppUserModelId(process.env.OPENCLIP_HELPER_TEST && process.env.OPENCLIP_HELPER_AUMID ? process.env.OPENCLIP_HELPER_AUMID : 'app.openclip.helper');
 // openclip:// opens (or wakes) the helper. The installer registers it too.
 // OPENCLIP_HELPER_TEST=1 runs it without touching Windows (no openclip:// link, no start at sign-in).
 const TEST = !!process.env.OPENCLIP_HELPER_TEST;
@@ -81,7 +83,7 @@ function showWindow() {
   if (!win) {
     win = new BrowserWindow({
       width: 640, height: 820, minWidth: 420, minHeight: 500, show: false, backgroundColor: '#16181d', autoHideMenuBar: true,
-      title: 'OpenClip Helper', icon: ICON, webPreferences: { contextIsolation: true, sandbox: true },
+      title: 'OpenClip Helper', icon: WIN_ICON, webPreferences: { contextIsolation: true, sandbox: true },
     });
     win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: 'deny' }; });
     win.on('close', (e) => {
