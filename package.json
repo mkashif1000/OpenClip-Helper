@@ -1,0 +1,72 @@
+{
+  "name": "openclip-helper",
+  "productName": "OpenClip Helper",
+  "version": "1.0.0",
+  "description": "Gets videos from YouTube, TikTok and Instagram links for OpenClip",
+  "author": "OpenClip",
+  "license": "MIT",
+  "private": true,
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/gen-icon.cjs",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "build": {
+    "appId": "app.openclip.helper",
+    "productName": "OpenClip Helper",
+    "artifactName": "OpenClip-Helper-Setup.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.mjs",
+      "core/**",
+      "ui/**",
+      "assets/**",
+      "package.json"
+    ],
+    "protocols": [
+      {
+        "name": "OpenClip",
+        "schemes": [
+          "openclip"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "shortcutName": "OpenClip Helper",
+      "deleteAppDataOnUninstall": false
+    },
+    "electronLanguages": [
+      "en-US"
+    ],
+    "compression": "maximum"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "pngjs": "^7.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mkashif1000/OpenClip-Helper.git"
+  },
+  "homepage": "https://github.com/mkashif1000/OpenClip-Helper"
+}

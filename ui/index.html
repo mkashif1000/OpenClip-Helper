@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenClip Helper</title>
+<style>
+  :root {
+    --surface: #16181d; --panel: #1e2128; --input: #121419; --line: rgba(255,255,255,.08);
+    --text: #eceef2; --muted: #a3a8b3; --dim: #9097a4; --accent: #ffd43b; --accent-ink: #1a1408;
+    --ok: #4ade80; --err: #f87171; --warn: #fbbf24;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 18px 18px 40px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .logo { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); display: grid; place-items: center; flex: none; }
+  .logo svg { width: 20px; height: 20px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
+  .sub { color: var(--dim); font-size: 12px; margin: 1px 0 0; }
+  .pill { margin-left: auto; font-size: 12px; padding: 4px 10px; border-radius: 99px; background: rgba(255,255,255,.06); color: var(--muted); white-space: nowrap; }
+  .pill.ok { color: var(--ok); background: rgba(74,222,128,.1); }
+  .pill.bad { color: var(--warn); background: rgba(251,191,36,.1); }
+  section { background: var(--panel); border-radius: 14px; padding: 16px; margin-bottom: 14px; border: 1px solid var(--line); }
+  h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input[type=url], input[type=text], select { background: var(--input); color: var(--text); border: 1px solid var(--line); border-radius: 9px; height: 38px; padding: 0 12px; font: inherit; outline: none; }
+  input[type=url]:focus, input[type=text]:focus, select:focus { border-color: var(--accent); }
+  input[type=url] { flex: 1; min-width: 200px; }
+  button { font: inherit; border-radius: 9px; border: 1px solid rgba(255,255,255,.14); background: transparent; color: var(--text); height: 36px; padding: 0 14px; cursor: pointer; }
+  button:hover { background: rgba(255,255,255,.05); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.primary:hover { filter: brightness(1.05); }
+  button.small { height: 30px; padding: 0 10px; font-size: 12px; }
+  button.link { border: 0; height: auto; padding: 0; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; font-size: 12px; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { height: 32px; border-radius: 99px; padding: 0 12px; font-size: 13px; }
+  .chip[aria-checked=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  .label { font-size: 12px; color: var(--muted); margin: 12px 0 6px; }
+  .meta { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+  .meta b { color: var(--text); }
+  .folder { font-size: 12px; color: var(--muted); word-break: break-all; }
+  .note { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
+  .err { color: var(--err); font-size: 13px; margin: 8px 0 0; }
+  .check { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+  .check input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .set { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; border-top: 1px solid var(--line); }
+  .set:first-of-type { border-top: 0; padding-top: 0; }
+  .set .t { font-size: 14px; }
+  .set .d { font-size: 12px; color: var(--dim); }
+  .switch { position: relative; width: 42px; height: 24px; flex: none; }
+  .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .switch span { position: absolute; inset: 0; border-radius: 99px; background: rgba(255,255,255,.15); transition: background .15s; pointer-events: none; }
+  .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(18px); background: #16181d; }
+  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .job { padding: 12px 0; border-top: 1px solid var(--line); }
+  .job:first-child { border-top: 0; padding-top: 0; }
+  .job .top { display: flex; gap: 10px; align-items: baseline; }
+  .job .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .tag { font-size: 11px; color: var(--muted); background: rgba(255,255,255,.06); border-radius: 6px; padding: 1px 6px; flex: none; }
+  .bar { height: 6px; background: rgba(255,255,255,.08); border-radius: 99px; overflow: hidden; margin: 8px 0 6px; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .4s; }
+  .job.done .bar i { background: var(--ok); }
+  .job.error .bar i { background: var(--err); }
+  .job .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .job .line .grow { flex: 1; }
+  .empty { color: var(--dim); font-size: 13px; }
+  .hidden { display: none !important; }
+  footer { color: var(--dim); font-size: 12px; text-align: center; margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#1a1408" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg></div>
+    <div>
+      <h1>OpenClip Helper</h1>
+      <p class="sub">Gets videos from YouTube, TikTok and Instagram links for OpenClip.</p>
+    </div>
+    <span id="pill" class="pill" role="status">Checking…</span>
+  </header>
+
+  <section id="setup" class="hidden" aria-labelledby="setup-h">
+    <h2 id="setup-h">One-time setup</h2>
+    <p class="meta" style="margin-top:0">The helper needs two free programs: <b>yt-dlp</b> (gets the video) and <b>ffmpeg</b> (joins HD video and sound). About 110 MB, downloaded once from GitHub.</p>
+    <div class="row" style="margin-top:12px"><button id="setup-btn" class="primary">Set up</button><span id="setup-step" class="folder"></span></div>
+    <div id="setup-bar" class="bar hidden"><i style="width:0"></i></div>
+    <p id="setup-err" class="err hidden"></p>
+  </section>
+
+  <section id="agree" class="hidden" aria-labelledby="agree-h" style="border-color: rgba(255,212,59,.35)">
+    <h2 id="agree-h" style="color: var(--text)">Before you download</h2>
+    <p class="meta" style="margin-top:0">Only download videos you own or have permission to use. Downloading other people’s videos can break the site’s terms (YouTube, TikTok, Instagram…) and copyright law. You are responsible for what you download.</p>
+    <div class="row" style="margin-top:12px"><button id="agree-btn" class="primary">I understand</button></div>
+  </section>
+
+  <section aria-labelledby="dl-h">
+    <h2 id="dl-h">Download a video</h2>
+    <form id="link-form" class="row">
+      <label for="link" class="hidden">Video link</label>
+      <input id="link" type="url" required placeholder="Paste a YouTube, TikTok or Instagram link" autocomplete="off" />
+      <button id="read-btn" class="primary" type="submit">Get options</button>
+    </form>
+    <p id="read-err" class="err hidden" role="alert"></p>
+    <div id="choice" class="hidden">
+      <p class="meta" id="info"></p>
+      <p class="label">Quality</p>
+      <div id="quality" class="chips" role="radiogroup" aria-label="Quality"></div>
+      <p class="label">Subtitles</p>
+      <div class="row">
+        <label class="check"><input id="subs-on" type="checkbox" /> Save subtitles (.srt)</label>
+        <label for="subs-lang" class="hidden">Subtitle language</label>
+        <select id="subs-lang"></select>
+      </div>
+      <p id="subs-none" class="note hidden">This video has no subtitles.</p>
+      <p class="label">Save to</p>
+      <div class="row"><span id="dl-folder" class="folder"></span><button type="button" class="small" data-act="pick">Change</button></div>
+      <div class="row" style="margin-top:14px"><button id="dl-btn" class="primary">Download</button><button id="dl-cancel" type="button">Cancel</button></div>
+      <p class="note">Only download videos you own or have permission to use.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="jobs-h">
+    <h2 id="jobs-h">Downloads</h2>
+    <div id="jobs" aria-live="polite"><p class="empty">Nothing yet. Downloads you start here or in OpenClip show up here.</p></div>
+  </section>
+
+  <section aria-labelledby="set-h">
+    <h2 id="set-h">Settings</h2>
+    <div class="set">
+      <div><div class="t">Download folder</div><div class="d folder" id="s-folder"></div></div>
+      <div class="row" style="flex:none"><button class="small" data-act="pick">Change</button><button class="small" data-act="open">Open</button></div>
+    </div>
+    <div id="folder-type" class="row hidden" style="padding-bottom:10px">
+      <label for="folder-input" class="hidden">Folder path</label>
+      <input id="folder-input" type="text" style="flex:1" /><button class="small" id="folder-save">Save</button>
+    </div>
+    <div class="set">
+      <div><div class="t">Keep a copy of videos sent to OpenClip</div><div class="d">Videos you import from a link in OpenClip are also saved in your folder.</div></div>
+      <label class="switch"><input type="checkbox" role="switch" data-set="keepCopy" aria-label="Keep a copy of videos sent to OpenClip" /><span></span></label>
+    </div>
+    <div class="set">
+      <div><div class="t">Quality</div><div class="d">Picked first for downloads made here.</div></div>
+      <label for="s-quality" class="hidden">Default quality</label>
+      <select id="s-quality" data-set="quality">
+        <option value="best">Best available</option><option value="2160">4K (2160p)</option><option value="1440">1440p</option>
+        <option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="audio">Audio only (MP3)</option>
+      </select>
+    </div>
+    <div class="set">
+      <div><div class="t">Subtitles</div><div class="d">Ticked first: save an .srt next to each video.</div></div>
+      <label class="switch"><input type="checkbox" role="switch" data-set="subtitles" aria-label="Save subtitles by default" /><span></span></label>
+    </div>
+    <div class="set">
+      <div><div class="t">Subtitle language</div><div class="d">A language code: en, es, hi, ar, fr…</div></div>
+      <label for="s-lang" class="hidden">Subtitle language</label>
+      <input id="s-lang" type="text" data-set="subLang" style="width:90px" maxlength="12" />
+    </div>
+    <div class="set">
+      <div><div class="t">Use automatic captions</div><div class="d">When a video has no written subtitles, use YouTube’s automatic ones (cleaned of repeats).</div></div>
+      <label class="switch"><input type="checkbox" role="switch" data-set="autoSubs" aria-label="Use automatic captions" /><span></span></label>
+    </div>
+    <div class="set app-only hidden">
+      <div><div class="t">Start with Windows</div><div class="d">Waits quietly in the tray so OpenClip can always reach it.</div></div>
+      <label class="switch"><input type="checkbox" role="switch" data-set="startWithWindows" aria-label="Start with Windows" /><span></span></label>
+    </div>
+    <div class="set">
+      <div><div class="t">Keep yt-dlp up to date</div><div class="d">Sites change often; an old yt-dlp stops working. Checks once a day.</div></div>
+      <label class="switch"><input type="checkbox" role="switch" data-set="autoUpdate" aria-label="Keep yt-dlp up to date" /><span></span></label>
+    </div>
+    <div class="set">
+      <div><div class="t">Programs</div><div class="d" id="s-tools"></div></div>
+      <div class="row" style="flex:none"><button class="small" id="update-btn">Update yt-dlp</button><button class="small" id="repair-btn">Reinstall</button></div>
+    </div>
+    <p id="tools-msg" class="note hidden"></p>
+  </section>
+  <footer>Only download videos you own or have permission to use. You are responsible for what you download.</footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (path, body) => {
+  const res = await fetch(path, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+};
+let status = null, settings = null, info = null, quality = '1080', link = '';
+const fmtDur = (s) => s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '';
+const qLabel = (q) => q === 'best' ? 'Best' : q === 'audio' ? 'Audio only (MP3)' : Number(q) >= 2160 ? '4K' : `${q}p`;
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function loadStatus() {
+  try {
+    status = await api('/status');
+    const pill = $('pill');
+    if (status.setup?.running) { pill.textContent = 'Setting up…'; pill.className = 'pill'; }
+    else if (!status.ytdlp) { pill.textContent = 'Needs setup'; pill.className = 'pill bad'; }
+    else { pill.textContent = 'Ready'; pill.className = 'pill ok'; }
+    $('setup').classList.toggle('hidden', !!status.ytdlp && status.ffmpeg && !status.setup?.running && !status.setup?.error);
+    const st = status.setup;
+    $('setup-btn').disabled = !!st?.running;
+    $('setup-step').textContent = st?.running ? `${st.step} ${st.pct ? Math.round(st.pct * 100) + '%' : ''}` : (!status.ffmpeg && status.ytdlp ? 'ffmpeg is missing: you only get low quality without it.' : '');
+    $('setup-bar').classList.toggle('hidden', !st?.running);
+    $('setup-bar').firstElementChild.style.width = `${Math.round((st?.pct || 0) * 100)}%`;
+    $('setup-err').classList.toggle('hidden', !st?.error);
+    $('setup-err').textContent = st?.error ? `Setup failed: ${st.error}` : '';
+    document.querySelectorAll('.app-only').forEach((el) => el.classList.toggle('hidden', !status.app));
+    const tools = await api('/tools');
+    $('s-tools').textContent = `yt-dlp ${tools.ytdlpVersion || 'not installed'}${tools.ytdlp && !tools.ytdlpManaged ? ' (from this computer)' : ''} · ffmpeg ${tools.ffmpeg ? 'ready' : 'not installed'}`;
+  } catch { $('pill').textContent = 'Not running'; }
+}
+
+async function loadSettings() {
+  settings = await api('/settings');
+  $('s-folder').textContent = settings.folder;
+  $('dl-folder').textContent = settings.folder;
+  $('folder-input').value = settings.folder;
+  $('agree').classList.toggle('hidden', !!settings.agreed);
+  $('dl-btn').disabled = !settings.agreed;
+  $('dl-btn').title = settings.agreed ? '' : 'Confirm the note at the top first';
+  for (const el of document.querySelectorAll('[data-set]')) {
+    const v = settings[el.dataset.set];
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+  }
+}
+for (const el of document.querySelectorAll('[data-set]')) {
+  el.addEventListener('change', async () => {
+    const k = el.dataset.set;
+    const v = el.type === 'checkbox' ? el.checked : el.value.trim();
+    settings = await api('/settings', { [k]: v });
+  });
+}
+
+async function pickFolder() {
+  if (!status?.canPickFolder) { $('folder-type').classList.remove('hidden'); $('folder-input').focus(); return; }
+  await api('/pick-folder', {});
+  await loadSettings();
+}
+$('folder-save').onclick = async () => { await api('/settings', { folder: $('folder-input').value.trim() }); $('folder-type').classList.add('hidden'); await loadSettings(); };
+document.addEventListener('click', (e) => {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'pick') void pickFolder();
+  if (act === 'open') void api('/open-folder', {});
+});
+
+$('agree-btn').onclick = async () => { settings = await api('/settings', { agreed: true }); await loadSettings(); };
+$('setup-btn').onclick = async () => { await api('/tools/install', {}); void loadStatus(); };
+$('repair-btn').onclick = async () => { await api('/tools/install', { force: true }); void loadStatus(); };
+$('update-btn').onclick = async () => {
+  const btn = $('update-btn'); btn.disabled = true; btn.textContent = 'Updating…';
+  try { const r = await api('/tools/update', {}); $('tools-msg').textContent = r.message; } catch (e) { $('tools-msg').textContent = e.message; }
+  $('tools-msg').classList.remove('hidden'); btn.disabled = false; btn.textContent = 'Update yt-dlp'; void loadStatus();
+};
+
+function showError(msg) { const el = $('read-err'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
+
+$('link-form').onsubmit = async (e) => {
+  e.preventDefault();
+  showError('');
+  link = $('link').value.trim();
+  const btn = $('read-btn'); btn.disabled = true; btn.textContent = 'Reading…';
+  $('choice').classList.add('hidden');
+  try {
+    info = await api('/info', { url: link });
+    renderChoice();
+  } catch (err) { showError(err.message); }
+  btn.disabled = false; btn.textContent = 'Get options';
+};
+
+function renderChoice() {
+  $('info').innerHTML = `<b>${esc(info.title || 'Video')}</b>${info.uploader ? ' · ' + esc(info.uploader) : ''}${info.duration ? ' · ' + fmtDur(info.duration) : ''}`;
+  const qs = ['best', ...info.heights.map(String), 'audio'];
+  const want = settings.quality;
+  quality = qs.includes(want) ? want : (want === 'best' || want === 'audio') ? want : (info.heights.find((h) => h <= Number(want)) ?? info.heights[info.heights.length - 1] ?? 'best').toString();
+  const box = $('quality'); box.innerHTML = '';
+  for (const q of qs) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.setAttribute('role', 'radio');
+    b.textContent = q === 'best' ? `Best${info.maxHeight ? ` (${qLabel(String(info.maxHeight))})` : ''}` : qLabel(q);
+    b.setAttribute('aria-checked', String(q === quality));
+    b.onclick = () => { quality = q; box.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-checked', String(c === b))); };
+    box.appendChild(b);
+  }
+  const sel = $('subs-lang'); sel.innerHTML = '';
+  for (const s of info.subs) { const o = document.createElement('option'); o.value = s.code; o.textContent = s.name; sel.appendChild(o); }
+  const has = info.subs.length > 0;
+  const pref = info.subs.find((s) => s.code === settings.subLang) || info.subs.find((s) => s.code.startsWith(settings.subLang)) || info.subs[0];
+  if (pref) sel.value = pref.code;
+  $('subs-on').checked = has && settings.subtitles;
+  $('subs-on').disabled = !has; sel.disabled = !has;
+  sel.classList.toggle('hidden', !has);
+  $('subs-none').classList.toggle('hidden', has);
+  $('choice').classList.remove('hidden');
+}
+$('dl-cancel').onclick = () => { $('choice').classList.add('hidden'); info = null; };
+$('dl-btn').onclick = async () => {
+  const subsOn = $('subs-on').checked && info.subs.length;
+  const s = info.subs.find((x) => x.code === $('subs-lang').value);
+  try {
+    await api('/download', { url: link, quality, forSite: false, subs: subsOn ? { lang: s.code, auto: settings.autoSubs || s.auto } : null });
+    $('choice').classList.add('hidden'); $('link').value = ''; info = null;
+    void loadJobs();
+  } catch (err) { showError(err.message); }
+};
+
+const STATUS = { downloading: 'Downloading', merging: 'Joining video and sound', subtitles: 'Getting subtitles', saving: 'Saving', done: 'Done', error: 'Failed', cancelled: 'Cancelled' };
+let active = false;
+async function loadJobs() {
+  let list = [];
+  try { list = (await api('/jobs')).jobs; } catch { return; }
+  active = list.some((j) => !['done', 'error', 'cancelled'].includes(j.status));
+  const box = $('jobs');
+  if (!list.length) { box.innerHTML = '<p class="empty">Nothing yet. Downloads you start here or in OpenClip show up here.</p>'; return; }
+  box.innerHTML = list.map((j) => {
+    const run = !['done', 'error', 'cancelled'].includes(j.status);
+    const detail = j.status === 'downloading'
+      ? [`${Math.round(j.pct)}%`, j.size, j.speed, j.eta ? `${j.eta} left` : ''].filter(Boolean).join(' · ')
+      : j.status === 'done' ? (j.savedTo ? `Saved: ${j.savedTo}` : j.forSite ? 'Sent to OpenClip' : '') + (j.savedSubs?.length ? ` · ${j.savedSubs.length} subtitle file${j.savedSubs.length > 1 ? 's' : ''}` : '')
+      : j.status === 'error' ? j.error : '';
+    return `<div class="job ${j.status}">
+      <div class="top"><span class="name" title="${esc(j.title || j.url)}">${esc(j.title || j.url)}</span>${j.forSite ? '<span class="tag">From OpenClip</span>' : ''}<span class="tag">${esc(qLabel(j.quality))}</span></div>
+      <div class="bar"><i style="width:${j.status === 'error' || j.status === 'cancelled' ? 100 : Math.round(j.pct)}%"></i></div>
+      <div class="line"><span>${STATUS[j.status] || j.status}</span><span class="grow folder">${esc(detail)}</span>
+        ${run ? `<button class="small" data-cancel="${j.id}">Cancel</button>` : ''}
+        ${j.status === 'done' && (j.savedTo || j.savedSubs?.length) ? `<button class="small" data-show="${j.id}">Show in folder</button>` : ''}</div>
+      ${j.warning ? `<p class="note">${esc(j.warning)}</p>` : ''}
+    </div>`;
+  }).join('');
+}
+$('jobs').addEventListener('click', (e) => {
+  const c = e.target.closest('[data-cancel]'); if (c) void api(`/job/${c.dataset.cancel}/cancel`, {}).then(loadJobs);
+  const s = e.target.closest('[data-show]'); if (s) void api('/open-folder', { id: s.dataset.show });
+});
+
+async function tick() {
+  await loadJobs();
+  if (status?.setup?.running || !status?.ytdlp) await loadStatus();
+  setTimeout(tick, active ? 700 : 2000);
+}
+window.addEventListener('focus', () => { void loadStatus(); void loadSettings(); });
+(async () => { await loadStatus(); await loadSettings(); void tick(); })();
+</script>
+</body>
+</html>

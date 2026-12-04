@@ -1,0 +1,394 @@
+/**
+ * OpenClip Helper: a small server on http://127.0.0.1:5199 that runs yt-dlp
+ * on this computer, so the OpenClip website can import YouTube, TikTok and
+ * Instagram links (a web page can't download those by itself).
+ *
+ * Runs inside the OpenClip Helper app (Electron, tray). The website talks to
+ * it with plain HTTP requests; the app's window is a page served at /app.
+ *
+ *   GET  /status                 what's installed, which options exist
+ *   POST /info {url}             title, qualities, subtitle languages
+ *   POST /download {url, quality, subs, save, forSite}
+ *   GET  /job/:id                progress (percent, speed, time left)
+ *   GET  /job/:id/file           the finished video (for the website)
+ *   POST /job/:id/cancel
+ *   GET  /jobs                   every download (the app window)
+ *   GET|POST /settings           folder, defaults…
+ *   POST /pick-folder            opens the folder chooser (app only)
+ *   POST /open-folder {id?}      shows the folder or the saved file
+ *   GET  /tools  POST /tools/install  POST /tools/update
+ */
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, extname, join, parse } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { createTools } from './tools.mjs';
+import { createSettings } from './settings.mjs';
+import { vttToSrt } from './subtitles.mjs';
+
+export const VERSION = 2;
+/** The hosted OpenClip site. Other sites can't use the helper. */
+export const LIVE_ORIGINS = ['https://open-clip-frontend-rlxu.vercel.app'];
+const MEDIA = /\.(mp4|mkv|webm|mov|m4a|mp3|opus|ogg)$/i;
+
+function openWith(target, reveal) {
+  try {
+    if (process.platform === 'win32') spawn('explorer', reveal ? [`/select,${target}`] : [target], { detached: true, windowsHide: false }).unref();
+    else if (process.platform === 'darwin') spawn('open', reveal ? ['-R', target] : [target], { detached: true }).unref();
+    else spawn('xdg-open', [reveal ? parse(target).dir : target], { detached: true }).unref();
+  } catch { /* no file manager */ }
+}
+
+/** A file name that isn't taken yet in a folder: "Name (2).mp4". */
+function freeName(folder, name) {
+  const { name: base, ext } = parse(name);
+  let p = join(folder, name);
+  for (let k = 2; existsSync(p); k++) p = join(folder, `${base} (${k})${ext}`);
+  return p;
+}
+
+export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPER_PORT || 5199), uiDir, hooks = {} }) {
+  const tools = createTools(dataDir);
+  const settings = createSettings(dataDir);
+  const self = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+  const extra = (process.env.OPENCLIP_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const allowed = (origin) => {
+    try {
+      const u = new URL(origin);
+      if (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname.endsWith('.localhost')) return true;
+      return LIVE_ORIGINS.includes(u.origin) || extra.includes(u.origin);
+    } catch { return false; }
+  };
+  const isSelf = (origin) => !!origin && self.includes(origin);
+  const reveal = hooks.showItem ?? ((p) => openWith(p, true));
+  const openFolder = hooks.openPath ?? ((p) => openWith(p, false));
+
+  const jobs = new Map();
+  const t = () => tools.state;
+
+  /** yt-dlp format for a quality: H.264 + AAC when there is one (plays and edits everywhere). */
+  function formatFor(quality) {
+    const hasFf = !!t().ffmpeg;
+    if (quality === 'audio') return hasFf ? 'ba/b' : 'ba[ext=m4a]/ba/b';
+    const lim = quality === 'best' ? '' : `[height<=${Math.max(144, Math.round(Number(quality) || 1080))}]`;
+    return hasFf
+      ? `bv*${lim}[vcodec^=avc1]+ba[ext=m4a]/bv*${lim}[ext=mp4]+ba[ext=m4a]/bv*${lim}+ba/b${lim}/b`
+      : `b${lim}[ext=mp4]/b[ext=mp4]/b`;
+  }
+
+  /** Run yt-dlp for a job (Cancel stops whichever run is going). */
+  function run(job, args, onLine) {
+    return new Promise((resolve) => {
+      if (job.status === 'cancelled') return resolve({ code: -1 });
+      const proc = spawn(t().ytdlp, args, { windowsHide: true });
+      job.proc = proc;
+      let buf = '';
+      const feed = (chunk) => { buf += chunk.toString(); const lines = buf.split(/\r?\n|\r/); buf = lines.pop(); lines.forEach((l) => onLine?.(l)); };
+      proc.stdout.on('data', feed); proc.stderr.on('data', feed);
+      proc.on('error', (e) => resolve({ code: -1, error: String(e.message || e) }));
+      proc.on('close', (code) => resolve({ code }));
+    });
+  }
+
+  const publicJob = (j) => ({
+    id: j.id, url: j.url, title: j.title, status: j.status, pct: j.pct, speed: j.speed, eta: j.eta, size: j.size,
+    quality: j.quality, forSite: j.forSite, savedTo: j.savedTo, savedSubs: j.savedSubs, warning: j.warning, error: j.error, startedAt: j.startedAt,
+  });
+
+  async function startJob({ url, quality, subs, save, forSite }) {
+    const id = randomBytes(6).toString('hex');
+    const dir = mkdtempSync(join(tmpdir(), 'openclip-link-'));
+    const s = settings.get();
+    const job = {
+      id, url, dir, quality: String(quality || s.quality), forSite: !!forSite, save: !!save, subs, status: 'downloading', pct: 0, speed: '', eta: '', size: '',
+      title: '', error: '', warning: '', file: '', savedTo: '', savedSubs: [], proc: null, log: [], part: 0, startedAt: Date.now(), finishedAt: 0,
+    };
+    jobs.set(id, job);
+    const hasFf = !!t().ffmpeg;
+    const args = ['--no-playlist', '--newline', '--no-mtime', '-f', formatFor(job.quality), '-o', join(dir, '%(title).120B.%(ext)s')];
+    if (process.platform === 'win32') args.push('--windows-filenames');
+    if (job.quality === 'audio') { if (hasFf) args.push('-x', '--audio-format', 'mp3'); }
+    else if (hasFf) args.push('--merge-output-format', 'mp4');
+    if (t().ffmpeg && t().ffmpeg !== 'ffmpeg') args.push('--ffmpeg-location', t().ffmpeg);
+    args.push('--', url);
+
+    const twoParts = hasFf && job.quality !== 'audio';
+    const onLine = (line) => {
+      job.log.push(line); if (job.log.length > 60) job.log.shift();
+      if (/Destination:/.test(line)) { job.part += 1; if (!job.title) job.title = basename(line.split('Destination:')[1].trim()).replace(/\.f\d+\.\w+$|\.\w+$/, ''); }
+      const m = line.match(/\[download\]\s+([\d.]+)%(?:\s+of\s+~?\s*([\d.]+\s*\w+))?(?:\s+at\s+([\d.]+\s*\w+\/s))?(?:\s+ETA\s+([\d:]+))?/);
+      if (m) {
+        const p = Number(m[1]);
+        job.pct = Math.max(job.pct, twoParts ? Math.min(99, (Math.max(1, job.part) - 1) * 50 + p / 2) : Math.min(99, p));
+        if (m[3]) job.speed = m[3].replace(/\s+/g, '');
+        if (m[4]) job.eta = m[4];
+        if (m[2] && job.part <= 1) job.size = m[2].replace(/\s+/g, '');
+      }
+      if (/\[Merger\]|\[VideoConvertor\]|\[ExtractAudio\]/.test(line)) job.status = 'merging';
+    };
+
+    (async () => {
+      const r = await run(job, args, onLine);
+      if (job.status === 'cancelled') return;
+      const media = readdirSync(dir).filter((f) => MEDIA.test(f) && !/\.f\d+\.\w+$/.test(f) && !/\.(part|ytdl|temp)$/i.test(f))
+        .map((f) => join(dir, f)).sort((a, b) => statSync(b).size - statSync(a).size);
+      if (r.code !== 0 || !media.length) {
+        job.status = 'error';
+        job.error = (r.error || job.log.filter((l) => /ERROR/.test(l)).pop()?.replace(/^ERROR:\s*(\[[^\]]+\]\s*\S+:\s*)?/, '') || `yt-dlp stopped (code ${r.code}).`);
+        job.finishedAt = Date.now();
+        return;
+      }
+      job.file = media[0];
+      job.title = parse(job.file).name;
+      job.pct = 100; job.speed = ''; job.eta = '';
+
+      // Subtitles: written ones first, YouTube's automatic ones when allowed. Missing ones are only a warning.
+      let srts = [];
+      if (job.subs) {
+        job.status = 'subtitles';
+        const base = ['--skip-download', '--no-playlist', '--sub-langs', job.subs.lang, '--sub-format', 'vtt/best', '-o', join(dir, '%(title).120B.%(ext)s')];
+        if (process.platform === 'win32') base.push('--windows-filenames');
+        const grab = async (flag) => {
+          await run(job, [flag, ...base, '--', url]);
+          return readdirSync(dir).filter((f) => /\.(vtt|srt)$/i.test(f));
+        };
+        let files = await grab('--write-subs');
+        let rolling = false;
+        if (!files.length && job.subs.auto) { files = await grab('--write-auto-subs'); rolling = true; }
+        if (job.status === 'cancelled') return;
+        for (const f of files) {
+          const src = join(dir, f);
+          const lang = (f.match(/\.([\w-]+)\.(vtt|srt)$/i)?.[1] || job.subs.lang).replace(/-orig$/, '');
+          const out = join(dir, `${job.title}.${lang}.srt`);
+          const text = readFileSync(src, 'utf8');
+          writeFileSync(out, /\.vtt$/i.test(f) ? '﻿' + vttToSrt(text, { rolling }) : text);
+          srts.push(out);
+        }
+        if (!srts.length) job.warning = `This video has no ${job.subs.auto ? '' : 'written '}subtitles in “${job.subs.lang}”.`;
+      }
+
+      // Copies in your folder.
+      if (job.save || srts.length) {
+        job.status = 'saving';
+        try {
+          const folder = settings.get().folder;
+          mkdirSync(folder, { recursive: true });
+          if (job.save) { job.savedTo = freeName(folder, basename(job.file)); copyFileSync(job.file, job.savedTo); }
+          const stem = job.savedTo ? parse(job.savedTo).name : job.title;
+          for (const s of srts) {
+            const lang = s.match(/\.([\w-]+)\.srt$/)?.[1] || 'sub';
+            let dest = join(folder, `${stem}.${lang}.srt`);
+            for (let k = 2; existsSync(dest); k++) dest = join(folder, `${stem} (${k}).${lang}.srt`);
+            copyFileSync(s, dest); job.savedSubs.push(dest);
+          }
+        } catch (err) {
+          job.warning = `Couldn’t save in your folder: ${String(err?.message || err)}`;
+        }
+      }
+      job.status = 'done';
+      job.finishedAt = Date.now();
+      if (!job.forSite) cleanup(job);
+      hooks.onJobDone?.(publicJob(job));
+    })();
+    return job;
+  }
+
+  function cleanup(job) {
+    try { rmSync(job.dir, { recursive: true, force: true }); } catch { /* in use */ }
+    job.dir = ''; job.file = '';
+  }
+  // Videos the website never picked up are removed after two hours; the list keeps the last 40.
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const j of jobs.values()) if (j.dir && j.finishedAt && now - j.finishedAt > 2 * 3600e3) cleanup(j);
+    const old = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).slice(40);
+    for (const j of old) { if (j.dir) cleanup(j); jobs.delete(j.id); }
+  }, 10 * 60e3);
+  sweep.unref?.();
+
+  async function readInfo(url) {
+    const out = { data: '', err: '' };
+    const p = spawn(t().ytdlp, ['-J', '--no-playlist', '--', url], { windowsHide: true });
+    const code = await new Promise((resolve) => {
+      p.stdout.on('data', (c) => { out.data += c; });
+      p.stderr.on('data', (c) => { out.err += c; });
+      const timer = setTimeout(() => p.kill(), 60000);
+      p.on('close', (c) => { clearTimeout(timer); resolve(c); });
+      p.on('error', (e) => { clearTimeout(timer); out.err = String(e); resolve(-1); });
+    });
+    if (code !== 0) throw Object.assign(new Error((out.err.split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || 'yt-dlp couldn’t read this link.').replace(/^ERROR:\s*(\[[^\]]+\]\s*\S+:\s*)?/, '')), { code: 422 });
+    const j = JSON.parse(out.data);
+    const fmts = Array.isArray(j.formats) ? j.formats : [];
+    const video = fmts.filter((f) => f.vcodec && f.vcodec !== 'none' && f.height);
+    const withSound = video.filter((f) => f.acodec && f.acodec !== 'none');
+    const pool = t().ffmpeg ? video : withSound;
+    const heights = [...new Set(pool.map((f) => f.height))].filter((h) => h >= 144).sort((a, b) => b - a);
+    const allHeights = [...new Set(video.map((f) => f.height))].sort((a, b) => b - a);
+    // Subtitle languages: written ones, then the automatic captions in the video's own language (not the 100+ machine translations).
+    const subs = [];
+    const seen = new Set();
+    for (const [code, list] of Object.entries(j.subtitles || {})) {
+      if (code === 'live_chat' || seen.has(code)) continue;
+      seen.add(code); subs.push({ code, name: list?.[0]?.name || code, auto: false });
+    }
+    const auto = j.automatic_captions || {};
+    const own = Object.keys(auto).filter((k) => k.endsWith('-orig')).map((k) => k.replace(/-orig$/, ''));
+    if (j.language && auto[j.language]) own.push(j.language);
+    for (const code of own) {
+      if (seen.has(code)) continue;
+      seen.add(code); subs.push({ code, name: `${(auto[code]?.[0]?.name || auto[`${code}-orig`]?.[0]?.name || code).replace(/\s*\(.*\)$/, '')} (automatic)`, auto: true });
+    }
+    return {
+      id: j.id || '', title: j.title || '', uploader: j.uploader || j.channel || '', duration: j.duration || 0, thumbnail: j.thumbnail || '',
+      heights, maxHeight: allHeights[0] || 0, ffmpeg: !!t().ffmpeg, subs,
+    };
+  }
+
+  const status = () => {
+    const s = settings.get();
+    return {
+      ok: true, version: VERSION, app: !!hooks.isApp, ytdlp: t().ytdlpVersion, ffmpeg: !!t().ffmpeg,
+      features: ['subs', 'save', 'progress', 'folder'], folder: s.folder, keepCopy: s.keepCopy,
+      subtitles: s.subtitles, subLang: s.subLang, autoSubs: s.autoSubs, canPickFolder: !!hooks.pickFolder, setup: t().setup,
+    };
+  };
+
+  const send = (res, code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers }); res.end(JSON.stringify(body)); };
+  const readBody = (req) => new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 1e5) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
+  });
+  const needTools = (res) => {
+    if (t().ytdlp) return false;
+    tools.find();
+    if (t().ytdlp) return false;
+    send(res, 412, { error: 'yt-dlp isn’t installed yet. Open OpenClip Helper and press Set up.' });
+    return true;
+  };
+
+  const server = createServer(async (req, res) => {
+    // Only this computer's own address (blocks pages that rename a site to point here).
+    const host = (req.headers.host || '').toLowerCase();
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return send(res, 403, { error: 'Wrong address.' });
+    const origin = req.headers.origin;
+    if (origin && !allowed(origin)) return send(res, 403, { error: 'Not an OpenClip page.' });
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+      res.setHeader('Access-Control-Expose-Headers', 'X-Title, Content-Length');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    }
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+    const path = new URL(req.url, 'http://x').pathname;
+    const post = req.method === 'POST';
+    // Anything that starts work or changes something must come from an OpenClip page (browsers always send Origin on POST).
+    if (post && !origin) return send(res, 403, { error: 'Not an OpenClip page.' });
+
+    try {
+      if (req.method === 'GET' && (path === '/' || path === '/app' || path === '/app/')) {
+        if (!uiDir) return send(res, 404, { error: 'No window here.' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(readFileSync(join(uiDir, 'index.html')));
+      }
+      if (req.method === 'GET' && path === '/status') { if (!t().ytdlp) tools.find(); return send(res, 200, status()); }
+      if (req.method === 'GET' && path === '/jobs') return send(res, 200, { jobs: [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).map(publicJob) });
+      if (req.method === 'GET' && path === '/settings') return send(res, 200, settings.get());
+      if (post && path === '/settings') {
+        const patch = await readBody(req);
+        // The folder is chosen in the helper (its window or the folder chooser), never by a website.
+        if (!isSelf(origin)) delete patch.folder;
+        const next = settings.set(patch);
+        hooks.onSettings?.(next);
+        return send(res, 200, next);
+      }
+      if (post && path === '/pick-folder') {
+        if (!hooks.pickFolder) return send(res, 501, { error: 'Change the folder in the OpenClip Helper app.' });
+        const chosen = await hooks.pickFolder(settings.get().folder);
+        if (chosen) settings.set({ folder: chosen });
+        return send(res, 200, { folder: settings.get().folder, changed: !!chosen });
+      }
+      if (post && path === '/open-folder') {
+        const { id } = await readBody(req);
+        const job = id && jobs.get(String(id));
+        if (job?.savedTo && existsSync(job.savedTo)) reveal(job.savedTo);
+        else if (job?.savedSubs?.[0] && existsSync(job.savedSubs[0])) reveal(job.savedSubs[0]);
+        else { mkdirSync(settings.get().folder, { recursive: true }); openFolder(settings.get().folder); }
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'GET' && path === '/tools') return send(res, 200, { ...t(), dataDir });
+      if (post && path === '/tools/install') { void tools.install({ force: !!(await readBody(req)).force }); return send(res, 200, { ok: true }); }
+      if (post && path === '/tools/update') return send(res, 200, await tools.update());
+      if (post && path === '/info') {
+        const { url } = await readBody(req);
+        let u; try { u = new URL(String(url)); } catch { return send(res, 400, { error: 'That isn’t a link.' }); }
+        if (!/^https?:$/.test(u.protocol)) return send(res, 400, { error: 'Only http and https links.' });
+        if (needTools(res)) return;
+        try { return send(res, 200, await readInfo(u.toString())); } catch (e) { return send(res, e.code || 500, { error: e.message }); }
+      }
+      if (post && path === '/download') {
+        const body = await readBody(req);
+        let u; try { u = new URL(String(body.url)); } catch { return send(res, 400, { error: 'That isn’t a link.' }); }
+        if (!/^https?:$/.test(u.protocol)) return send(res, 400, { error: 'Only http and https links.' });
+        if (needTools(res)) return;
+        const s = settings.get();
+        // Old websites send {height}; new ones {quality}.
+        const quality = body.quality != null ? String(body.quality) : body.height ? String(body.height) : s.quality;
+        if (!/^(best|audio|\d{3,4})$/.test(quality)) return send(res, 400, { error: 'Unknown quality.' });
+        const forSite = body.forSite ?? !isSelf(origin);
+        const lang = typeof body.subs?.lang === 'string' ? body.subs.lang.slice(0, 20).replace(/[^\w-]/g, '') : '';
+        const subs = lang ? { lang, auto: body.subs.auto !== false } : null;
+        const save = forSite ? !!(body.save ?? s.keepCopy) : true;
+        const job = await startJob({ url: u.toString(), quality, subs, save, forSite });
+        return send(res, 200, { id: job.id });
+      }
+      const m = path.match(/^\/job\/([a-f0-9]+)(\/file|\/cancel)?$/);
+      const job = m && jobs.get(m[1]);
+      if (!job) return send(res, 404, { error: 'Unknown download.' });
+      if (req.method === 'GET' && !m[2]) return send(res, 200, publicJob(job));
+      if (post && m[2] === '/cancel') {
+        job.status = 'cancelled'; job.finishedAt = Date.now();
+        try { job.proc?.kill(); } catch { /* gone */ }
+        setTimeout(() => cleanup(job), 1500);
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'GET' && m[2] === '/file' && job.status === 'done' && job.file && existsSync(job.file)) {
+        const size = statSync(job.file).size;
+        const ext = extname(job.file).toLowerCase();
+        const type = ext === '.mp3' ? 'audio/mpeg' : ext === '.m4a' ? 'audio/mp4' : ext === '.webm' ? 'video/webm' : ext === '.mkv' ? 'video/x-matroska' : 'video/mp4';
+        res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'X-Title': encodeURIComponent(job.title) });
+        const st = createReadStream(job.file);
+        st.pipe(res);
+        st.on('close', () => setTimeout(() => cleanup(job), 2000));
+        return;
+      }
+      return send(res, 400, { error: 'Bad request.' });
+    } catch (err) {
+      return send(res, 500, { error: String(err?.message || err) });
+    }
+  });
+
+  return {
+    server, tools, settings, port, jobs,
+    /** Resolves true when listening, false when the port is taken. */
+    start() {
+      return new Promise((resolve, reject) => {
+        server.once('error', (e) => (e.code === 'EADDRINUSE' ? resolve(false) : reject(e)));
+        server.listen(port, '127.0.0.1', () => {
+          const s = settings.get();
+          if (s.autoUpdate && t().ytdlpManaged && Date.now() - s.lastUpdateCheck > 24 * 3600e3) {
+            settings.set({ lastUpdateCheck: Date.now() });
+            void tools.update();
+          }
+          resolve(true);
+        });
+      });
+    },
+    close() { clearInterval(sweep); server.close(); for (const j of jobs.values()) { try { j.proc?.kill(); } catch { /* gone */ } if (j.dir) cleanup(j); } },
+  };
+}

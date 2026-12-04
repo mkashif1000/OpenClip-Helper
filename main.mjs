@@ -1,0 +1,127 @@
+/**
+ * OpenClip Helper (desktop app): waits in the tray and lets the OpenClip
+ * website import videos from links. The work is done by core/helper-core.mjs;
+ * this file adds the tray, the window, the folder chooser, notifications,
+ * "start with Windows" and the openclip:// link that wakes it up.
+ */
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, shell } from 'electron';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHelper } from './core/helper-core.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const ICON = join(here, 'assets', 'icon.png');
+const TRAY = join(here, 'assets', 'tray.png');
+
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+app.setAppUserModelId('app.openclip.helper');
+// openclip:// opens (or wakes) the helper. The installer registers it too.
+// OPENCLIP_HELPER_TEST=1 runs it without touching Windows (no openclip:// link, no start at sign-in).
+const TEST = !!process.env.OPENCLIP_HELPER_TEST;
+if (TEST) { /* leave the system alone */ }
+else if (process.defaultApp) app.setAsDefaultProtocolClient('openclip', process.execPath, [resolve(process.argv[1] ?? '.')]);
+else app.setAsDefaultProtocolClient('openclip');
+
+/** Started by Windows at sign-in, or woken by the website: stay in the tray. */
+const quiet = (argv) => argv.includes('--hidden') || argv.some((a) => /^openclip:\/\/(start|wake)/i.test(a));
+
+let win = null;
+let tray = null;
+let helper = null;
+let quitting = false;
+
+function showWindow() {
+  if (!helper) return;
+  if (!win) {
+    win = new BrowserWindow({
+      width: 640, height: 820, minWidth: 420, minHeight: 500, show: false, backgroundColor: '#16181d', autoHideMenuBar: true,
+      title: 'OpenClip Helper', icon: ICON, webPreferences: { contextIsolation: true, sandbox: true },
+    });
+    win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: 'deny' }; });
+    win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
+    win.once('ready-to-show', () => win.show());
+    void win.loadURL(`http://127.0.0.1:${helper.port}/app`);
+  } else {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+}
+
+function applyLogin(s) {
+  if (process.platform === 'linux' || process.defaultApp || TEST) return; // only for the installed app
+  app.setLoginItemSettings({ openAtLogin: !!s.startWithWindows, args: ['--hidden'] });
+}
+
+function trayMenu() {
+  const s = helper.settings.get();
+  return Menu.buildFromTemplate([
+    { label: 'Open OpenClip Helper', click: showWindow },
+    { label: 'Open the download folder', click: () => void shell.openPath(s.folder) },
+    { type: 'separator' },
+    { label: 'Start with Windows', type: 'checkbox', checked: !!s.startWithWindows, click: (item) => { const n = helper.settings.set({ startWithWindows: item.checked }); applyLogin(n); } },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]);
+}
+
+/** The tray tip shows what's downloading. */
+function refreshTray() {
+  if (!tray) return;
+  const running = [...helper.jobs.values()].filter((j) => !['done', 'error', 'cancelled'].includes(j.status));
+  tray.setToolTip(running.length
+    ? `OpenClip Helper: ${running.length === 1 ? `${Math.round(running[0].pct)}% ${running[0].title || 'downloading'}`.slice(0, 120) : `${running.length} downloads`}`
+    : 'OpenClip Helper: ready');
+}
+
+app.on('second-instance', (_e, argv) => { if (!quiet(argv)) showWindow(); });
+// Closing the window keeps the helper running in the tray.
+app.on('window-all-closed', () => {});
+app.on('before-quit', () => { quitting = true; helper?.close(); });
+
+app.whenReady().then(async () => {
+  helper = createHelper({
+    dataDir: app.getPath('userData'),
+    uiDir: join(here, 'ui'),
+    hooks: {
+      isApp: true,
+      async pickFolder(current) {
+        showWindow();
+        win.setAlwaysOnTop(true);
+        const r = await dialog.showOpenDialog(win, { title: 'Where should downloads go?', defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
+        win.setAlwaysOnTop(false);
+        return r.canceled ? null : r.filePaths[0] ?? null;
+      },
+      showItem: (p) => shell.showItemInFolder(p),
+      openPath: (p) => void shell.openPath(p),
+      onSettings: (s) => { applyLogin(s); tray?.setContextMenu(trayMenu()); },
+      onJobDone(job) {
+        if (job.forSite || !Notification.isSupported()) return;
+        const n = new Notification({ title: job.status === 'done' ? 'Download finished' : 'Download failed', body: job.title || job.url, icon: ICON });
+        n.on('click', () => (job.savedTo ? shell.showItemInFolder(job.savedTo) : showWindow()));
+        n.show();
+      },
+    },
+  });
+
+  const ok = await helper.start();
+  if (!ok) {
+    dialog.showErrorBox('OpenClip Helper', `Another program is using port ${helper.port}, which OpenClip Helper needs. Close it and open OpenClip Helper again.`);
+    quitting = true;
+    app.quit();
+    return;
+  }
+
+  applyLogin(helper.settings.get());
+  const img = nativeImage.createFromPath(TRAY);
+  tray = new Tray(img.isEmpty() ? nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }) : img);
+  tray.setContextMenu(trayMenu());
+  tray.on('click', showWindow);
+  refreshTray();
+  setInterval(refreshTray, 1500).unref?.();
+
+  // First run: get yt-dlp and ffmpeg (the window shows the progress).
+  const t = helper.tools.state;
+  if (!t.ytdlp || !t.ffmpeg) { void helper.tools.install(); showWindow(); }
+  else if (!quiet(process.argv)) showWindow();
+});
