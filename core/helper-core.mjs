@@ -12,6 +12,7 @@
  *   GET  /job/:id                progress (percent, speed, time left)
  *   GET  /job/:id/file           the finished video (for the website)
  *   POST /job/:id/cancel
+ *   POST /job/:id/pause  POST /job/:id/resume   (yt-dlp carries on from where it stopped)
  *   GET  /jobs                   every download (the app window)
  *   GET|POST /settings           folder, defaults…
  *   POST /pick-folder            opens the folder chooser (app only)
@@ -28,7 +29,7 @@ import { createTools } from './tools.mjs';
 import { createSettings } from './settings.mjs';
 import { vttToSrt } from './subtitles.mjs';
 
-export const VERSION = 3;
+export const VERSION = 4;
 /** The hosted OpenClip site. Other sites can't use the helper. */
 export const LIVE_ORIGINS = ['https://open-clip-frontend-rlxu.vercel.app'];
 const MEDIA = /\.(mp4|mkv|webm|mov|m4a|mp3|opus|ogg)$/i;
@@ -78,6 +79,13 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
       : `b${lim}[ext=mp4]/b[ext=mp4]/b`;
   }
 
+  /** Stop a run with everything it started (yt-dlp.exe is a launcher with a child process). */
+  function killTree(proc) {
+    if (!proc || proc.exitCode !== null) return;
+    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => { try { proc.kill(); } catch { /* gone */ } });
+    else try { proc.kill(); } catch { /* gone */ }
+  }
+
   /** Run yt-dlp for a job (Cancel stops whichever run is going). */
   function run(job, args, onLine) {
     return new Promise((resolve) => {
@@ -103,7 +111,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     const s = settings.get();
     const job = {
       id, url, dir, quality: String(quality || s.quality), forSite: !!forSite, save: !!save, subs, status: 'downloading', pct: 0, speed: '', eta: '', size: '',
-      title: '', error: '', warning: '', file: '', savedTo: '', savedSubs: [], proc: null, log: [], part: 0, startedAt: Date.now(), finishedAt: 0,
+      title: '', error: '', warning: '', file: '', savedTo: '', savedSubs: [], proc: null, log: [], part: 0, parts: [], wake: null, startedAt: Date.now(), finishedAt: 0,
     };
     jobs.set(id, job);
     const hasFf = !!t().ffmpeg;
@@ -117,7 +125,14 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     const twoParts = hasFf && job.quality !== 'audio';
     const onLine = (line) => {
       job.log.push(line); if (job.log.length > 60) job.log.shift();
-      if (/Destination:/.test(line)) { job.part += 1; if (!job.title) job.title = basename(line.split('Destination:')[1].trim()).replace(/\.f\d+\.\w+$|\.\w+$/, ''); }
+      // Which file is downloading (video, then sound). After a pause the finished one shows as "already been downloaded".
+      const dest = line.match(/Destination:\s*(.+)$/)?.[1] || line.match(/^\[download\]\s+(.+?) has already been downloaded/)?.[1];
+      if (dest && /^\[download\]/.test(line)) {
+        const name = basename(dest.trim());
+        if (!job.parts.includes(name)) job.parts.push(name);
+        job.part = job.parts.indexOf(name) + 1;
+        if (!job.title) job.title = name.replace(/\.f\d+\.\w+$|\.\w+$/, '');
+      }
       const m = line.match(/\[download\]\s+([\d.]+)%(?:\s+of\s+~?\s*([\d.]+\s*\w+))?(?:\s+at\s+([\d.]+\s*\w+\/s))?(?:\s+ETA\s+([\d:]+))?/);
       if (m) {
         const p = Number(m[1]);
@@ -130,8 +145,17 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     };
 
     (async () => {
-      const r = await run(job, args, onLine);
-      if (job.status === 'cancelled') return;
+      let r;
+      for (;;) {
+        r = await run(job, args, onLine);
+        if (job.status === 'cancelled') return;
+        if (job.status !== 'paused') break;
+        // Paused: wait for Resume (or Cancel), then run again; yt-dlp continues the .part file.
+        await new Promise((res) => { job.wake = res; });
+        job.wake = null;
+        if (job.status === 'cancelled') return;
+        job.status = 'downloading';
+      }
       const media = readdirSync(dir).filter((f) => MEDIA.test(f) && !/\.f\d+\.\w+$/.test(f) && !/\.(part|ytdl|temp)$/i.test(f))
         .map((f) => join(dir, f)).sort((a, b) => statSync(b).size - statSync(a).size);
       if (r.code !== 0 || !media.length) {
@@ -258,7 +282,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     const s = settings.get();
     return {
       ok: true, version: VERSION, app: !!hooks.isApp, ytdlp: t().ytdlpVersion, ffmpeg: !!t().ffmpeg,
-      features: ['subs', 'save', 'progress', 'folder', 'thumb'], folder: s.folder, keepCopy: s.keepCopy,
+      features: ['subs', 'save', 'progress', 'folder', 'thumb', 'pause'], folder: s.folder, keepCopy: s.keepCopy,
       subtitles: s.subtitles, subLang: s.subLang, autoSubs: s.autoSubs, canPickFolder: !!hooks.pickFolder, setup: t().setup,
       appUpdate: hooks.appUpdate?.() ?? null,
     };
@@ -375,15 +399,30 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         const job = await startJob({ url: u.toString(), quality, subs, save, forSite });
         return send(res, 200, { id: job.id });
       }
-      const m = path.match(/^\/job\/([a-f0-9]+)(\/file|\/cancel)?$/);
+      const m = path.match(/^\/job\/([a-f0-9]+)(\/file|\/cancel|\/pause|\/resume)?$/);
       const job = m && jobs.get(m[1]);
       if (!job) return send(res, 404, { error: 'Unknown download.' });
       if (req.method === 'GET' && !m[2]) return send(res, 200, publicJob(job));
       if (post && m[2] === '/cancel') {
-        job.status = 'cancelled'; job.finishedAt = Date.now();
-        try { job.proc?.kill(); } catch { /* gone */ }
+        if (['done', 'error', 'cancelled'].includes(job.status)) return send(res, 200, publicJob(job));
+        job.status = 'cancelled'; job.finishedAt = Date.now(); job.speed = ''; job.eta = '';
+        killTree(job.proc);
+        job.wake?.();
         setTimeout(() => cleanup(job), 1500);
-        return send(res, 200, { ok: true });
+        return send(res, 200, publicJob(job));
+      }
+      // Pause works while the video itself is downloading (joining and subtitles take seconds).
+      if (post && m[2] === '/pause') {
+        if (job.status !== 'downloading') return send(res, 409, { error: 'This download can’t be paused now.' });
+        job.status = 'paused'; job.speed = ''; job.eta = '';
+        killTree(job.proc);
+        return send(res, 200, publicJob(job));
+      }
+      if (post && m[2] === '/resume') {
+        if (job.status !== 'paused') return send(res, 409, { error: 'This download isn’t paused.' });
+        if (!job.wake) return send(res, 409, { error: 'Still pausing, try again in a moment.' });
+        job.wake();
+        return send(res, 200, { ...publicJob(job), status: 'downloading' });
       }
       if (req.method === 'GET' && m[2] === '/file' && job.status === 'done' && job.file && existsSync(job.file)) {
         const size = statSync(job.file).size;

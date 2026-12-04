@@ -349,7 +349,7 @@ $('dl-btn').onclick = async () => {
   } catch (err) { showError(err.message); }
 };
 
-const STATUS = { downloading: 'Downloading', merging: 'Joining video and sound', subtitles: 'Getting subtitles', saving: 'Saving', done: 'Done', error: 'Failed', cancelled: 'Cancelled' };
+const STATUS = { downloading: 'Downloading', paused: 'Paused', merging: 'Joining video and sound', subtitles: 'Getting subtitles', saving: 'Saving', done: 'Done', error: 'Failed', cancelled: 'Cancelled' };
 let active = false;
 async function loadJobs() {
   let list = [];
@@ -359,7 +359,7 @@ async function loadJobs() {
   if (!list.length) { box.innerHTML = '<p class="empty">Nothing yet. Downloads you start here or in OpenClip show up here.</p>'; return; }
   box.innerHTML = list.map((j) => {
     const run = !['done', 'error', 'cancelled'].includes(j.status);
-    const detail = j.status === 'downloading'
+    const detail = j.status === 'downloading' || j.status === 'paused'
       ? [`${Math.round(j.pct)}%`, j.size, j.speed, j.eta ? `${j.eta} left` : ''].filter(Boolean).join(' · ')
       : j.status === 'done' ? (j.savedTo ? `Saved: ${j.savedTo}` : j.forSite ? 'Sent to OpenClip' : '') + (j.savedSubs?.length ? ` · ${j.savedSubs.length} subtitle file${j.savedSubs.length > 1 ? 's' : ''}` : '')
       : j.status === 'error' ? j.error : '';
@@ -367,6 +367,8 @@ async function loadJobs() {
       <div class="top"><span class="name" title="${esc(j.title || j.url)}">${esc(j.title || j.url)}</span>${j.forSite ? '<span class="tag">From OpenClip</span>' : ''}<span class="tag">${esc(qLabel(j.quality))}</span></div>
       <div class="bar"><i style="width:${j.status === 'error' || j.status === 'cancelled' ? 100 : Math.round(j.pct)}%"></i></div>
       <div class="line"><span>${STATUS[j.status] || j.status}</span><span class="grow folder">${esc(detail)}</span>
+        ${j.status === 'downloading' ? `<button class="small" data-pause="${j.id}">Pause</button>` : ''}
+        ${j.status === 'paused' ? `<button class="small" data-resume="${j.id}">Resume</button>` : ''}
         ${run ? `<button class="small" data-cancel="${j.id}">Cancel</button>` : ''}
         ${j.status === 'done' && (j.savedTo || j.savedSubs?.length) ? `<button class="small" data-show="${j.id}">Show in folder</button>` : ''}</div>
       ${j.warning ? `<p class="note">${esc(j.warning)}</p>` : ''}
@@ -375,6 +377,8 @@ async function loadJobs() {
 }
 $('jobs').addEventListener('click', (e) => {
   const c = e.target.closest('[data-cancel]'); if (c) void api(`/job/${c.dataset.cancel}/cancel`, {}).then(loadJobs);
+  const pz = e.target.closest('[data-pause]'); if (pz) void api(`/job/${pz.dataset.pause}/pause`, {}).catch(() => {}).then(loadJobs);
+  const rs = e.target.closest('[data-resume]'); if (rs) void api(`/job/${rs.dataset.resume}/resume`, {}).catch(() => {}).then(loadJobs);
   const s = e.target.closest('[data-show]'); if (s) void api('/open-folder', { id: s.dataset.show });
 });
 
