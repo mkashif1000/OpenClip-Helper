@@ -7,7 +7,10 @@
 import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, shell } from 'electron';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import updater from 'electron-updater';
 import { createHelper } from './core/helper-core.mjs';
+
+const { autoUpdater } = updater;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ICON = join(here, 'assets', 'icon.png');
@@ -29,6 +32,49 @@ let win = null;
 let tray = null;
 let helper = null;
 let quitting = false;
+
+/** Updates of the app itself, from the GitHub releases (yt-dlp has its own updates in the core). */
+const upd = { version: app.getVersion(), state: 'idle', next: '', pct: 0, error: '', checkedAt: 0 };
+const checkUpdate = () => {
+  if (upd.state === 'off' || upd.state === 'downloading' || upd.state === 'ready') return;
+  // Failures arrive as the 'error' event too; this only covers one that didn't.
+  void autoUpdater.checkForUpdates().catch(() => { if (upd.state === 'checking' || upd.state === 'idle') upd.state = 'error'; });
+};
+const installUpdate = () => {
+  if (upd.state !== 'ready') return;
+  quitting = true;
+  helper?.close();
+  autoUpdater.quitAndInstall(true, true); // quiet install, then start again
+};
+function setupUpdates() {
+  // Only the installed app updates (not `npm start` or a test run).
+  // OPENCLIP_HELPER_TEST_UPDATES=1 lets a test run check (but not download) to try the update feed.
+  const tryFeed = TEST && !!process.env.OPENCLIP_HELPER_TEST_UPDATES;
+  if ((TEST && !tryFeed) || !app.isPackaged) { upd.state = 'off'; return; }
+  autoUpdater.autoDownload = !tryFeed;
+  autoUpdater.autoInstallOnAppQuit = true; // a downloaded update also goes in when the app quits or Windows restarts
+  autoUpdater.on('checking-for-update', () => { upd.state = 'checking'; upd.error = ''; });
+  autoUpdater.on('update-not-available', () => { upd.state = 'latest'; upd.checkedAt = Date.now(); });
+  autoUpdater.on('update-available', (i) => { upd.state = 'downloading'; upd.next = i.version; upd.pct = 0; });
+  autoUpdater.on('download-progress', (p) => { upd.pct = p.percent || 0; });
+  autoUpdater.on('update-downloaded', (i) => {
+    upd.state = 'ready'; upd.next = i.version; upd.pct = 100;
+    tray?.setContextMenu(trayMenu());
+    if (Notification.isSupported()) {
+      const n = new Notification({ title: 'OpenClip Helper update ready', body: `Version ${i.version} is downloaded. Click to restart and use it, or it goes in next time the app starts.`, icon: ICON });
+      n.on('click', installUpdate);
+      n.show();
+    }
+  });
+  autoUpdater.on('error', (e) => {
+    const msg = String(e?.message || e);
+    // A release without update files (like 1.0.0) just means there's nothing newer to get.
+    if (/latest\.yml|HttpError: 404/.test(msg)) { upd.state = 'latest'; upd.checkedAt = Date.now(); return; }
+    upd.state = 'error'; upd.error = msg.split('\n')[0].slice(0, 160);
+  });
+  setTimeout(checkUpdate, 15_000);
+  setInterval(checkUpdate, 6 * 3600_000).unref?.();
+}
 
 function showWindow() {
   if (!helper) return;
@@ -65,6 +111,7 @@ function applyLogin(s) {
 function trayMenu() {
   const s = helper.settings.get();
   return Menu.buildFromTemplate([
+    ...(upd.state === 'ready' ? [{ label: `Restart to update (version ${upd.next})`, click: installUpdate }, { type: 'separator' }] : []),
     { label: 'Open OpenClip Helper', click: showWindow },
     { label: 'Open the download folder', click: () => void shell.openPath(s.folder) },
     { type: 'separator' },
@@ -91,9 +138,14 @@ app.on('before-quit', () => { quitting = true; helper?.close(); });
 app.whenReady().then(async () => {
   helper = createHelper({
     dataDir: app.getPath('userData'),
+    // A test run can use another port, next to an installed copy.
+    port: TEST && process.env.OPENCLIP_HELPER_PORT ? Number(process.env.OPENCLIP_HELPER_PORT) : undefined,
     uiDir: join(here, 'ui'),
     hooks: {
       isApp: true,
+      appUpdate: () => ({ ...upd }),
+      checkAppUpdate: checkUpdate,
+      installAppUpdate: installUpdate,
       async pickFolder(current) {
         showWindow();
         win.setAlwaysOnTop(true);
@@ -122,6 +174,7 @@ app.whenReady().then(async () => {
   }
 
   applyLogin(helper.settings.get());
+  setupUpdates();
   const img = nativeImage.createFromPath(TRAY);
   tray = new Tray(img.isEmpty() ? nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }) : img);
   tray.setContextMenu(trayMenu());

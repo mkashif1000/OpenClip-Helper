@@ -260,6 +260,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
       ok: true, version: VERSION, app: !!hooks.isApp, ytdlp: t().ytdlpVersion, ffmpeg: !!t().ffmpeg,
       features: ['subs', 'save', 'progress', 'folder', 'thumb'], folder: s.folder, keepCopy: s.keepCopy,
       subtitles: s.subtitles, subLang: s.subLang, autoSubs: s.autoSubs, canPickFolder: !!hooks.pickFolder, setup: t().setup,
+      appUpdate: hooks.appUpdate?.() ?? null,
     };
   };
 
@@ -325,6 +326,14 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         const next = settings.set(patch);
         hooks.onSettings?.(next);
         return send(res, 200, next);
+      }
+      if (post && path === '/app-update') {
+        // Only the helper's own window can check for or install an app update.
+        if (!isSelf(origin) || !hooks.appUpdate) return send(res, 403, { error: 'Update OpenClip Helper from its own window.' });
+        const { action } = await readBody(req);
+        if (action === 'install') hooks.installAppUpdate?.();
+        else hooks.checkAppUpdate?.();
+        return send(res, 200, hooks.appUpdate());
       }
       if (post && path === '/pick-folder') {
         if (!hooks.pickFolder) return send(res, 501, { error: 'Change the folder in the OpenClip Helper app.' });

@@ -60,7 +60,15 @@
     "electronLanguages": [
       "en-US"
     ],
-    "compression": "maximum"
+    "compression": "maximum",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "mkashif1000",
+        "repo": "OpenClip-Helper",
+        "releaseType": "release"
+      }
+    ]
   },
   "devDependencies": {
     "electron": "^45.6.1",
@@ -71,5 +79,8 @@
     "type": "git",
     "url": "https://github.com/mkashif1000/OpenClip-Helper.git"
   },
-  "homepage": "https://github.com/mkashif1000/OpenClip-Helper"
+  "homepage": "https://github.com/mkashif1000/OpenClip-Helper",
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
 }
