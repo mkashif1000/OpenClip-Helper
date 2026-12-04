@@ -8,7 +8,7 @@ A small free Windows app that lets [OpenClip](https://github.com/mkashif1000/Ope
 
 ## How it works
 
-1. Install it once. On first start it gets yt-dlp and ffmpeg (about 110 MB, from GitHub), then waits in the tray and starts with Windows.
+1. Install it once (you can tick **Create a desktop shortcut** during setup). On first start it gets yt-dlp and ffmpeg (about 110 MB, from GitHub), then waits in the tray and starts with Windows. You can close its window: it keeps running in the background, and you quit it from the tray icon.
 2. Paste a link in OpenClip. The site asks the helper for the qualities and subtitles, the helper downloads, OpenClip shows the progress and the video comes into your project. You never have to open the app.
 3. If the helper isn't running, OpenClip offers to start it (`openclip://` link).
 

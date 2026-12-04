@@ -1,0 +1,9 @@
+Before you install OpenClip Helper
+
+Only download videos you own or have permission to use.
+
+Downloading other people's videos can break the terms of the site they are on (YouTube, TikTok, Instagram and others) and copyright law. You are responsible for what you download with this app.
+
+OpenClip Helper is free and open source (MIT license). It runs yt-dlp and ffmpeg on your own computer; nothing is sent to OpenClip or anyone else.
+
+Press "I Agree" to continue.

@@ -28,7 +28,7 @@ import { createTools } from './tools.mjs';
 import { createSettings } from './settings.mjs';
 import { vttToSrt } from './subtitles.mjs';
 
-export const VERSION = 2;
+export const VERSION = 3;
 /** The hosted OpenClip site. Other sites can't use the helper. */
 export const LIVE_ORIGINS = ['https://open-clip-frontend-rlxu.vercel.app'];
 const MEDIA = /\.(mp4|mkv|webm|mov|m4a|mp3|opus|ogg)$/i;
@@ -208,6 +208,8 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
   }, 10 * 60e3);
   sweep.unref?.();
 
+  /** Thumbnails of videos looked up with /info, served by /thumb so OpenClip can show them (its page blocks other sites' images). */
+  const thumbs = new Map();
   async function readInfo(url) {
     const out = { data: '', err: '' };
     const p = spawn(t().ytdlp, ['-J', '--no-playlist', '--', url], { windowsHide: true });
@@ -240,7 +242,13 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
       if (seen.has(code)) continue;
       seen.add(code); subs.push({ code, name: `${(auto[code]?.[0]?.name || auto[`${code}-orig`]?.[0]?.name || code).replace(/\s*\(.*\)$/, '')} (automatic)`, auto: true });
     }
+    const thumbKey = randomBytes(6).toString('hex');
+    if (/^https:\/\//.test(j.thumbnail || '')) {
+      thumbs.set(thumbKey, j.thumbnail);
+      if (thumbs.size > 50) thumbs.delete(thumbs.keys().next().value);
+    }
     return {
+      thumb: thumbs.has(thumbKey) ? `/thumb?k=${thumbKey}` : '',
       id: j.id || '', title: j.title || '', uploader: j.uploader || j.channel || '', duration: j.duration || 0, thumbnail: j.thumbnail || '',
       heights, maxHeight: allHeights[0] || 0, ffmpeg: !!t().ffmpeg, subs,
     };
@@ -250,7 +258,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     const s = settings.get();
     return {
       ok: true, version: VERSION, app: !!hooks.isApp, ytdlp: t().ytdlpVersion, ffmpeg: !!t().ffmpeg,
-      features: ['subs', 'save', 'progress', 'folder'], folder: s.folder, keepCopy: s.keepCopy,
+      features: ['subs', 'save', 'progress', 'folder', 'thumb'], folder: s.folder, keepCopy: s.keepCopy,
       subtitles: s.subtitles, subLang: s.subLang, autoSubs: s.autoSubs, canPickFolder: !!hooks.pickFolder, setup: t().setup,
     };
   };
@@ -295,6 +303,17 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         if (!uiDir) return send(res, 404, { error: 'No window here.' });
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(readFileSync(join(uiDir, 'index.html')));
+      }
+      if (req.method === 'GET' && path === '/thumb') {
+        const src = thumbs.get(new URL(req.url, 'http://x').searchParams.get('k') || '');
+        if (!src) return send(res, 404, { error: 'No such picture.' });
+        const r = await fetch(src, { signal: AbortSignal.timeout(15000) });
+        const type = r.headers.get('content-type') || '';
+        if (!r.ok || !type.startsWith('image/')) return send(res, 502, { error: 'Couldn’t get the picture.' });
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 8e6) return send(res, 502, { error: 'Picture too big.' });
+        res.writeHead(200, { 'Content-Type': type, 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=3600', 'Cross-Origin-Resource-Policy': 'cross-origin', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(buf);
       }
       if (req.method === 'GET' && path === '/status') { if (!t().ytdlp) tools.find(); return send(res, 200, status()); }
       if (req.method === 'GET' && path === '/jobs') return send(res, 200, { jobs: [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).map(publicJob) });

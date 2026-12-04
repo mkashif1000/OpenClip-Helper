@@ -38,7 +38,16 @@ function showWindow() {
       title: 'OpenClip Helper', icon: ICON, webPreferences: { contextIsolation: true, sandbox: true },
     });
     win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: 'deny' }; });
-    win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
+    win.on('close', (e) => {
+      if (quitting) return;
+      e.preventDefault();
+      win.hide();
+      // The first time: say where it went.
+      if (!helper.settings.get().closeTip && Notification.isSupported()) {
+        helper.settings.set({ closeTip: true });
+        new Notification({ title: 'OpenClip Helper is still running', body: 'It waits in the tray by the clock so OpenClip can import links. Right-click its icon to open it or quit.', icon: ICON }).show();
+      }
+    });
     win.once('ready-to-show', () => win.show());
     void win.loadURL(`http://127.0.0.1:${helper.port}/app`);
   } else {

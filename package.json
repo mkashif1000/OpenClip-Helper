@@ -1,7 +1,7 @@
 {
   "name": "openclip-helper",
   "productName": "OpenClip Helper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Gets videos from YouTube, TikTok and Instagram links for OpenClip",
   "author": "OpenClip",
   "license": "MIT",
@@ -46,13 +46,16 @@
       "icon": "assets/icon.png"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": false,
       "runAfterFinish": true,
       "createDesktopShortcut": false,
       "createStartMenuShortcut": true,
       "shortcutName": "OpenClip Helper",
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "allowToChangeInstallationDirectory": false,
+      "include": "build/installer.nsh",
+      "license": "build/disclaimer.txt"
     },
     "electronLanguages": [
       "en-US"

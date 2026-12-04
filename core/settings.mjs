@@ -22,7 +22,7 @@ export const DEFAULTS = {
   autoUpdate: true,
   lastUpdateCheck: 0,
   /** You confirmed you only download videos you have permission to. */
-  agreed: false,
+  agreed: false, closeTip: false,
 };
 
 export function createSettings(dataDir) {
