@@ -35,7 +35,7 @@ import { cleanCues, parseSrt, parseVtt, sliceCues, toSrt } from './subtitles.mjs
 
 export const VERSION = 6;
 /** The hosted OpenClip site. Other sites can't use the helper. */
-export const LIVE_ORIGINS = ['https://open-clip-frontend-rlxu.vercel.app'];
+export const LIVE_ORIGINS = ['https://openclip.vercel.app', 'https://open-clip-frontend-rlxu.vercel.app'];
 const MEDIA = /\.(mp4|mkv|webm|mov|m4a|mp3|opus|ogg)$/i;
 
 function openWith(target, reveal) {
