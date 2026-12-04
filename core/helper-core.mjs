@@ -17,6 +17,9 @@
  *   GET|POST /settings           folder, defaults…
  *   POST /pick-folder            opens the folder chooser (app only)
  *   POST /open-folder {id?}      shows the folder or the saved file
+ *   POST /job/:id/remove         takes a finished download off the list (app only)
+ *   POST /job/:id/delete         moves its saved video and subtitles to the Recycle Bin (app only)
+ *   POST /jobs/clear             takes every finished download off the list (app only)
  *   GET  /tools  POST /tools/install  POST /tools/update
  */
 import { createServer } from 'node:http';
@@ -29,7 +32,7 @@ import { createTools } from './tools.mjs';
 import { createSettings } from './settings.mjs';
 import { vttToSrt } from './subtitles.mjs';
 
-export const VERSION = 4;
+export const VERSION = 5;
 /** The hosted OpenClip site. Other sites can't use the helper. */
 export const LIVE_ORIGINS = ['https://open-clip-frontend-rlxu.vercel.app'];
 const MEDIA = /\.(mp4|mkv|webm|mov|m4a|mp3|opus|ogg)$/i;
@@ -67,6 +70,23 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
   const openFolder = hooks.openPath ?? ((p) => openWith(p, false));
 
   const jobs = new Map();
+
+  // The Downloads list survives restarts: finished downloads are kept in history.json (the newest 100).
+  const HISTORY = join(dataDir, 'history.json');
+  const FINISHED = ['done', 'error', 'cancelled'];
+  try {
+    for (const h of JSON.parse(readFileSync(HISTORY, 'utf8'))) {
+      if (h?.id && FINISHED.includes(h.status)) jobs.set(h.id, { ...h, dir: '', file: '', proc: null, log: [], parts: [], wake: null, savedSubs: h.savedSubs || [] });
+    }
+  } catch { /* none yet */ }
+  let saveTimer = null;
+  const saveHistory = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      const list = [...jobs.values()].filter((j) => FINISHED.includes(j.status)).sort((a, b) => b.startedAt - a.startedAt).slice(0, 100).map(publicJob);
+      try { mkdirSync(dataDir, { recursive: true }); writeFileSync(HISTORY, JSON.stringify(list)); } catch { /* read-only? */ }
+    }, 300);
+  };
   const t = () => tools.state;
 
   /** yt-dlp format for a quality: H.264 + AAC when there is one (plays and edits everywhere). */
@@ -102,7 +122,9 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
 
   const publicJob = (j) => ({
     id: j.id, url: j.url, title: j.title, status: j.status, pct: j.pct, speed: j.speed, eta: j.eta, size: j.size,
-    quality: j.quality, forSite: j.forSite, savedTo: j.savedTo, savedSubs: j.savedSubs, warning: j.warning, error: j.error, startedAt: j.startedAt,
+    quality: j.quality, forSite: j.forSite, savedTo: j.savedTo, savedSubs: j.savedSubs, warning: j.warning, error: j.error, startedAt: j.startedAt, finishedAt: j.finishedAt,
+    // Is the saved copy still where it was put?
+    fileExists: !!j.savedTo && existsSync(j.savedTo), subsExist: (j.savedSubs || []).filter((x) => existsSync(x)).length,
   });
 
   async function startJob({ url, quality, subs, save, forSite }) {
@@ -162,6 +184,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         job.status = 'error';
         job.error = (r.error || job.log.filter((l) => /ERROR/.test(l)).pop()?.replace(/^ERROR:\s*(\[[^\]]+\]\s*\S+:\s*)?/, '') || `yt-dlp stopped (code ${r.code}).`);
         job.finishedAt = Date.now();
+        saveHistory();
         return;
       }
       job.file = media[0];
@@ -213,6 +236,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
       }
       job.status = 'done';
       job.finishedAt = Date.now();
+      saveHistory();
       if (!job.forSite) cleanup(job);
       hooks.onJobDone?.(publicJob(job));
     })();
@@ -227,8 +251,9 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
   const sweep = setInterval(() => {
     const now = Date.now();
     for (const j of jobs.values()) if (j.dir && j.finishedAt && now - j.finishedAt > 2 * 3600e3) cleanup(j);
-    const old = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).slice(40);
+    const old = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).slice(100);
     for (const j of old) { if (j.dir) cleanup(j); jobs.delete(j.id); }
+    if (old.length) saveHistory();
   }, 10 * 60e3);
   sweep.unref?.();
 
@@ -282,7 +307,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     const s = settings.get();
     return {
       ok: true, version: VERSION, app: !!hooks.isApp, ytdlp: t().ytdlpVersion, ffmpeg: !!t().ffmpeg,
-      features: ['subs', 'save', 'progress', 'folder', 'thumb', 'pause'], folder: s.folder, keepCopy: s.keepCopy,
+      features: ['subs', 'save', 'progress', 'folder', 'thumb', 'pause', 'history'], folder: s.folder, keepCopy: s.keepCopy,
       subtitles: s.subtitles, subLang: s.subLang, autoSubs: s.autoSubs, canPickFolder: !!hooks.pickFolder, setup: t().setup,
       appUpdate: hooks.appUpdate?.() ?? null,
     };
@@ -399,17 +424,41 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         const job = await startJob({ url: u.toString(), quality, subs, save, forSite });
         return send(res, 200, { id: job.id });
       }
-      const m = path.match(/^\/job\/([a-f0-9]+)(\/file|\/cancel|\/pause|\/resume)?$/);
+      // Tidying the list and deleting files: only from the helper's own window.
+      if (post && path === '/jobs/clear') {
+        if (!isSelf(origin)) return send(res, 403, { error: 'Only from the OpenClip Helper window.' });
+        for (const j of [...jobs.values()]) if (FINISHED.includes(j.status)) { if (j.dir) cleanup(j); jobs.delete(j.id); }
+        saveHistory();
+        return send(res, 200, { ok: true });
+      }
+      const m = path.match(/^\/job\/([a-f0-9]+)(\/file|\/cancel|\/pause|\/resume|\/remove|\/delete)?$/);
       const job = m && jobs.get(m[1]);
       if (!job) return send(res, 404, { error: 'Unknown download.' });
       if (req.method === 'GET' && !m[2]) return send(res, 200, publicJob(job));
       if (post && m[2] === '/cancel') {
         if (['done', 'error', 'cancelled'].includes(job.status)) return send(res, 200, publicJob(job));
         job.status = 'cancelled'; job.finishedAt = Date.now(); job.speed = ''; job.eta = '';
+        saveHistory();
         killTree(job.proc);
         job.wake?.();
         setTimeout(() => cleanup(job), 1500);
         return send(res, 200, publicJob(job));
+      }
+      if (post && (m[2] === '/remove' || m[2] === '/delete')) {
+        if (!isSelf(origin)) return send(res, 403, { error: 'Only from the OpenClip Helper window.' });
+        if (!FINISHED.includes(job.status)) return send(res, 409, { error: 'Cancel the download first.' });
+        if (m[2] === '/delete') {
+          // Only the files this download saved; the Recycle Bin when the app can use it.
+          const files = [job.savedTo, ...(job.savedSubs || [])].filter((x) => x && existsSync(x));
+          for (const f of files) {
+            try { if (hooks.trash) await hooks.trash(f); else rmSync(f, { force: true }); }
+            catch (err) { return send(res, 500, { error: `Couldn’t delete ${basename(f)}: ${String(err?.message || err)}` }); }
+          }
+        }
+        if (job.dir) cleanup(job);
+        jobs.delete(job.id);
+        saveHistory();
+        return send(res, 200, { ok: true });
       }
       // Pause works while the video itself is downloading (joining and subtitles take seconds).
       if (post && m[2] === '/pause') {

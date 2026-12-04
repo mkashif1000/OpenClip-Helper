@@ -154,6 +154,7 @@ app.whenReady().then(async () => {
         return r.canceled ? null : r.filePaths[0] ?? null;
       },
       showItem: (p) => shell.showItemInFolder(p),
+      trash: (p) => shell.trashItem(p),
       openPath: (p) => void shell.openPath(p),
       onSettings: (s) => { applyLogin(s); tray?.setContextMenu(trayMenu()); },
       onJobDone(job) {

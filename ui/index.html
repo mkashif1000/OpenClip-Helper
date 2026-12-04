@@ -61,7 +61,29 @@
   .switch input:checked + span { background: var(--accent); }
   .switch input:checked + span::after { transform: translateX(18px); background: #16181d; }
   .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .job { padding: 12px 0; border-top: 1px solid var(--line); }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 0 0 16px; }
+  .tabs button { position: relative; border: 0; border-radius: 8px 8px 0 0; height: 42px; padding: 0 14px; color: var(--muted); background: transparent; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; }
+  .tabs button:hover { color: var(--text); background: rgba(255,255,255,.03); }
+  .tabs button[aria-selected=true] { color: var(--text); font-weight: 600; }
+  .tabs button[aria-selected=true]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+  .count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; font-size: 11px; font-weight: 700; display: inline-grid; place-items: center; background: rgba(255,255,255,.08); color: var(--muted); }
+  .count.live { background: var(--accent); color: var(--accent-ink); }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+  .head h2 { margin: 0; }
+  .job { padding: 14px 0; border-top: 1px solid var(--line); }
+  .job .when { font-size: 12px; color: var(--dim); white-space: nowrap; }
+  .job .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .job .acts button { display: inline-flex; align-items: center; gap: 6px; }
+  .job .acts svg { width: 14px; height: 14px; flex: none; }
+  button.danger:hover { color: var(--err); border-color: rgba(248,113,113,.45); background: rgba(248,113,113,.08); }
+  button.danger-solid { background: var(--err); border-color: var(--err); color: #1a0b0b; font-weight: 600; }
+  .confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(248,113,113,.07); border: 1px solid rgba(248,113,113,.25); font-size: 13px; }
+  .confirm span { flex: 1; min-width: 180px; }
+  .job.paused .bar i, .job.cancelled .bar i { background: rgba(255,255,255,.28); }
+  .job .state { color: var(--text); font-weight: 500; }
+  .job.error .state { color: var(--err); }
+  .job.done .state { color: var(--ok); }
+  .job.paused .state { color: var(--warn); }
   .job:first-child { border-top: 0; padding-top: 0; }
   .job .top { display: flex; gap: 10px; align-items: baseline; }
   .job .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
@@ -69,7 +91,7 @@
   .bar { height: 6px; background: rgba(255,255,255,.08); border-radius: 99px; overflow: hidden; margin: 8px 0 6px; }
   .bar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .4s; }
   .job.done .bar i { background: var(--ok); }
-  .job.error .bar i { background: var(--err); }
+  .job.error .bar i { background: var(--err); opacity: .7; }
   .job .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
   .job .line .grow { flex: 1; }
   .empty { color: var(--dim); font-size: 13px; }
@@ -87,17 +109,25 @@
     </div>
     <span id="pill" class="pill" role="status">Checking…</span>
   </header>
+  <div id="upd-banner" class="bg-tip hidden" role="status" style="border-color: rgba(255,212,59,.35); align-items:center">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffd43b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+    <p style="margin:0; flex:1"><b id="upd-text">An update is ready.</b> It takes a few seconds; downloads in progress stop.</p>
+    <button class="primary small" id="upd-now">Restart to update</button>
+  </div>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-new" aria-controls="view-new" aria-selected="true" data-view="new">Download</button>
+    <button role="tab" id="tab-list" aria-controls="view-list" aria-selected="false" data-view="list">Downloads <span id="tab-count" class="count hidden"></span></button>
+    <button role="tab" id="tab-settings" aria-controls="view-settings" aria-selected="false" data-view="settings">Settings</button>
+  </nav>
+
+  <div id="view-new" role="tabpanel" aria-labelledby="tab-new">
 
   <div class="bg-tip" role="note">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffd43b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m9 10.5 2 2 4-4"/></svg>
     <p style="margin:0"><b>You can close this window.</b> OpenClip Helper keeps running in the background, with its icon in the tray by the clock, so OpenClip can reach it. It also starts with Windows. To stop it, right-click the tray icon and choose Quit.</p>
   </div>
 
-  <div id="upd-banner" class="bg-tip hidden" role="status" style="border-color: rgba(255,212,59,.35); align-items:center">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffd43b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
-    <p style="margin:0; flex:1"><b id="upd-text">An update is ready.</b> It takes a few seconds; downloads in progress stop.</p>
-    <button class="primary small" id="upd-now">Restart to update</button>
-  </div>
 
   <section id="setup" class="hidden" aria-labelledby="setup-h">
     <h2 id="setup-h">One-time setup</h2>
@@ -139,11 +169,21 @@
     </div>
   </section>
 
+  </div>
+
+  <div id="view-list" role="tabpanel" aria-labelledby="tab-list" class="hidden">
   <section aria-labelledby="jobs-h">
-    <h2 id="jobs-h">Downloads</h2>
+    <div class="head">
+      <h2 id="jobs-h">Downloads</h2>
+      <button type="button" class="small hidden" id="clear-btn" title="Take finished, failed and cancelled downloads off this list. Saved files stay.">Clear finished</button>
+    </div>
+    <p id="jobs-err" class="err hidden" role="alert"></p>
     <div id="jobs" aria-live="polite"><p class="empty">Nothing yet. Downloads you start here or in OpenClip show up here.</p></div>
   </section>
 
+  </div>
+
+  <div id="view-settings" role="tabpanel" aria-labelledby="tab-settings" class="hidden">
   <section aria-labelledby="set-h">
     <h2 id="set-h">Settings</h2>
     <div class="set">
@@ -197,6 +237,7 @@
     </div>
     <p id="tools-msg" class="note hidden"></p>
   </section>
+  </div>
   <footer>Only download videos you own or have permission to use. You are responsible for what you download.</footer>
 </main>
 <script>
@@ -208,6 +249,24 @@ const api = async (path, body) => {
   return data;
 };
 let status = null, settings = null, info = null, quality = '1080', link = '';
+
+/** Sections: Download, Downloads, Settings. */
+function showView(name) {
+  for (const b of document.querySelectorAll('.tabs [role=tab]')) {
+    const on = b.dataset.view === name;
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+    $(b.getAttribute('aria-controls')).classList.toggle('hidden', !on);
+  }
+}
+document.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[role=tab]'); if (b) showView(b.dataset.view); });
+document.querySelector('.tabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const tabs = [...document.querySelectorAll('.tabs [role=tab]')];
+  const i = tabs.indexOf(document.activeElement);
+  const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  showView(next.dataset.view); next.focus();
+});
 
 /** The app's own updates. */
 function renderAppUpdate(u) {
@@ -345,42 +404,93 @@ $('dl-btn').onclick = async () => {
   try {
     await api('/download', { url: link, quality, forSite: false, subs: subsOn ? { lang: s.code, auto: settings.autoSubs || s.auto } : null });
     $('choice').classList.add('hidden'); $('link').value = ''; info = null;
+    showView('list');
     void loadJobs();
   } catch (err) { showError(err.message); }
 };
 
 const STATUS = { downloading: 'Downloading', paused: 'Paused', merging: 'Joining video and sound', subtitles: 'Getting subtitles', saving: 'Saving', done: 'Done', error: 'Failed', cancelled: 'Cancelled' };
-let active = false;
+const ICON = {
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4h6v3"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+};
+const FINISHED = ['done', 'error', 'cancelled'];
+let active = false, confirmId = null, lastSig = '';
+/** "Today 17:20", "Yesterday 09:05", "3 Dec 17:20". */
+function when(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), now = new Date();
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  return days === 0 ? `Today ${hm}` : days === 1 ? `Yesterday ${hm}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hm}`;
+}
+function jobRow(j) {
+  const run = !FINISHED.includes(j.status);
+  const pct = Math.round(j.pct || 0);
+  const width = j.status === 'done' || j.status === 'error' ? 100 : pct;
+  const state = j.status === 'cancelled' ? `Cancelled at ${pct}%` : j.status === 'paused' ? `Paused at ${pct}%` : j.status === 'downloading' ? `${pct}%` : STATUS[j.status] || j.status;
+  const detail = j.status === 'downloading' ? [j.size, j.speed, j.eta ? `${j.eta} left` : ''].filter(Boolean).join(' · ')
+    : j.status === 'done' ? (j.savedTo ? (j.fileExists ? j.savedTo : 'The saved file was moved or deleted.') : j.forSite ? 'Sent to OpenClip' : '')
+    : j.status === 'error' ? j.error : '';
+  const subs = j.status === 'done' && j.subsExist ? `${j.subsExist} subtitle file${j.subsExist > 1 ? 's' : ''}` : '';
+  const hasFiles = j.fileExists || j.subsExist > 0;
+  let acts = '';
+  if (run) {
+    if (j.status === 'downloading') acts += `<button class="small" data-pause="${j.id}">Pause</button>`;
+    if (j.status === 'paused') acts += `<button class="small primary" data-resume="${j.id}">Resume</button>`;
+    acts += `<button class="small" data-cancel="${j.id}">Cancel</button>`;
+  } else {
+    if (hasFiles) acts += `<button class="small primary" data-show="${j.id}">${ICON.file} Show file</button>`;
+    if (hasFiles) acts += `<button class="small danger" data-delete="${j.id}">${ICON.trash} Delete file</button>`;
+    acts += `<button class="small" data-remove="${j.id}" title="Take it off this list. ${hasFiles ? 'The saved file stays.' : ''}">${ICON.x} Remove</button>`;
+  }
+  const what = [j.fileExists ? 'the video' : '', j.subsExist ? (j.subsExist > 1 ? 'its subtitle files' : 'its subtitles') : ''].filter(Boolean).join(' and ');
+  const confirm = confirmId === j.id ? `<div class="confirm" role="alertdialog" aria-label="Delete file">
+      <span>Move ${what} to the Recycle Bin?</span>
+      <button class="small danger-solid" data-delete-yes="${j.id}">Delete</button><button class="small" data-delete-no="1">Keep</button></div>` : '';
+  return `<div class="job ${j.status}">
+    <div class="top"><span class="name" title="${esc(j.title || j.url)}">${esc(j.title || j.url)}</span>${j.forSite ? '<span class="tag">From OpenClip</span>' : ''}<span class="tag">${esc(qLabel(j.quality))}</span></div>
+    <div class="bar" role="progressbar" aria-label="${esc(state)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${width}"><i style="width:${width}%"></i></div>
+    <div class="line"><span class="state">${esc(state)}</span><span class="grow folder">${esc([detail, subs].filter(Boolean).join(' · '))}</span>${run ? '' : `<span class="when">${esc(when(j.finishedAt || j.startedAt))}</span>`}</div>
+    ${j.warning && j.status === 'done' ? `<p class="note">${esc(j.warning)}</p>` : ''}
+    ${confirm || `<div class="acts">${acts}</div>`}
+  </div>`;
+}
 async function loadJobs() {
   let list = [];
   try { list = (await api('/jobs')).jobs; } catch { return; }
-  active = list.some((j) => !['done', 'error', 'cancelled'].includes(j.status));
+  const running = list.filter((j) => !FINISHED.includes(j.status)).length;
+  active = running > 0;
+  const count = $('tab-count');
+  count.textContent = running || list.length;
+  count.classList.toggle('hidden', !list.length);
+  count.classList.toggle('live', running > 0);
+  count.title = running ? `${running} downloading` : `${list.length} on the list`;
+  $('clear-btn').classList.toggle('hidden', !list.some((j) => FINISHED.includes(j.status)));
+  // Only redraw when something changed (keeps keyboard focus on the buttons).
+  const sig = JSON.stringify(list) + confirmId;
+  if (sig === lastSig) return;
+  lastSig = sig;
   const box = $('jobs');
   if (!list.length) { box.innerHTML = '<p class="empty">Nothing yet. Downloads you start here or in OpenClip show up here.</p>'; return; }
-  box.innerHTML = list.map((j) => {
-    const run = !['done', 'error', 'cancelled'].includes(j.status);
-    const detail = j.status === 'downloading' || j.status === 'paused'
-      ? [`${Math.round(j.pct)}%`, j.size, j.speed, j.eta ? `${j.eta} left` : ''].filter(Boolean).join(' · ')
-      : j.status === 'done' ? (j.savedTo ? `Saved: ${j.savedTo}` : j.forSite ? 'Sent to OpenClip' : '') + (j.savedSubs?.length ? ` · ${j.savedSubs.length} subtitle file${j.savedSubs.length > 1 ? 's' : ''}` : '')
-      : j.status === 'error' ? j.error : '';
-    return `<div class="job ${j.status}">
-      <div class="top"><span class="name" title="${esc(j.title || j.url)}">${esc(j.title || j.url)}</span>${j.forSite ? '<span class="tag">From OpenClip</span>' : ''}<span class="tag">${esc(qLabel(j.quality))}</span></div>
-      <div class="bar"><i style="width:${j.status === 'error' || j.status === 'cancelled' ? 100 : Math.round(j.pct)}%"></i></div>
-      <div class="line"><span>${STATUS[j.status] || j.status}</span><span class="grow folder">${esc(detail)}</span>
-        ${j.status === 'downloading' ? `<button class="small" data-pause="${j.id}">Pause</button>` : ''}
-        ${j.status === 'paused' ? `<button class="small" data-resume="${j.id}">Resume</button>` : ''}
-        ${run ? `<button class="small" data-cancel="${j.id}">Cancel</button>` : ''}
-        ${j.status === 'done' && (j.savedTo || j.savedSubs?.length) ? `<button class="small" data-show="${j.id}">Show in folder</button>` : ''}</div>
-      ${j.warning ? `<p class="note">${esc(j.warning)}</p>` : ''}
-    </div>`;
-  }).join('');
+  box.innerHTML = list.map(jobRow).join('');
 }
 $('jobs').addEventListener('click', (e) => {
-  const c = e.target.closest('[data-cancel]'); if (c) void api(`/job/${c.dataset.cancel}/cancel`, {}).then(loadJobs);
-  const pz = e.target.closest('[data-pause]'); if (pz) void api(`/job/${pz.dataset.pause}/pause`, {}).catch(() => {}).then(loadJobs);
-  const rs = e.target.closest('[data-resume]'); if (rs) void api(`/job/${rs.dataset.resume}/resume`, {}).catch(() => {}).then(loadJobs);
-  const s = e.target.closest('[data-show]'); if (s) void api('/open-folder', { id: s.dataset.show });
+  const on = (attr) => e.target.closest(`[${attr}]`)?.getAttribute(attr);
+  const done = () => { lastSig = ''; void loadJobs(); };
+  let id;
+  if ((id = on('data-cancel'))) void api(`/job/${id}/cancel`, {}).then(done);
+  else if ((id = on('data-pause'))) void api(`/job/${id}/pause`, {}).catch(() => {}).then(done);
+  else if ((id = on('data-resume'))) void api(`/job/${id}/resume`, {}).catch(() => {}).then(done);
+  else if ((id = on('data-show'))) void api('/open-folder', { id });
+  else if ((id = on('data-remove'))) void api(`/job/${id}/remove`, {}).catch((err) => showJobsError(err.message)).then(done);
+  else if ((id = on('data-delete'))) { confirmId = id; done(); requestAnimationFrame(() => document.querySelector('[data-delete-no]')?.focus()); }
+  else if (on('data-delete-no')) { confirmId = null; done(); }
+  else if ((id = on('data-delete-yes'))) { confirmId = null; void api(`/job/${id}/delete`, {}).catch((err) => showJobsError(err.message)).then(done); }
 });
+function showJobsError(m) { const el = $('jobs-err'); el.textContent = m; el.classList.remove('hidden'); setTimeout(() => el.classList.add('hidden'), 8000); }
+$('clear-btn').addEventListener('click', () => { void api('/jobs/clear', {}).then(() => { lastSig = ''; void loadJobs(); }); });
 
 async function tick() {
   await loadJobs();
