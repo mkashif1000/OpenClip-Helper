@@ -23,7 +23,15 @@ export const DEFAULTS = {
   lastUpdateCheck: 0,
   /** You confirmed you only download videos you have permission to. */
   agreed: false, closeTip: false,
+  /** Use a browser's YouTube sign-in (its cookies) so YouTube doesn't stop downloads with "confirm you're not a bot":
+   *  '' (off), 'firefox', 'chrome', 'edge', 'brave', 'opera', 'vivaldi', or 'file' (a cookies.txt at cookiesFile). Set only in the helper's window. */
+  cookiesFrom: '',
+  cookiesFile: '',
 };
+
+/** Settings only the helper's own window may see or change (a website never gets them). */
+export const PRIVATE_KEYS = ['folder', 'cookiesFrom', 'cookiesFile'];
+export const BROWSERS = ['firefox', 'chrome', 'edge', 'brave', 'opera', 'vivaldi'];
 
 export function createSettings(dataDir) {
   const file = join(dataDir, 'settings.json');

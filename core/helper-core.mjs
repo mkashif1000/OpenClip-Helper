@@ -30,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, join, parse } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createTools } from './tools.mjs';
-import { createSettings } from './settings.mjs';
+import { BROWSERS, PRIVATE_KEYS, createSettings } from './settings.mjs';
 import { cleanCues, parseSrt, parseVtt, sliceCues, toSrt } from './subtitles.mjs';
 
 export const VERSION = 6;
@@ -107,11 +107,37 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     else try { proc.kill(); } catch { /* gone */ }
   }
 
+  /** The YouTube sign-in to pass to yt-dlp, when it's turned on in Settings. */
+  const signInArgs = () => {
+    const s = settings.get();
+    if (BROWSERS.includes(s.cookiesFrom)) return ['--cookies-from-browser', s.cookiesFrom];
+    if (s.cookiesFrom === 'file' && s.cookiesFile && existsSync(s.cookiesFile)) return ['--cookies', s.cookiesFile];
+    return [];
+  };
+  /** Start yt-dlp with the sign-in (if any) and UTF-8 output (so "you’re" isn't garbled). */
+  const ytdlp = (args) => spawn(t().ytdlp, [...signInArgs(), ...args], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } });
+
+  /** yt-dlp's error, said plainly (what happened and what to do). */
+  function explain(raw) {
+    const msg = String(raw || '').replace(/^ERROR:\s*(\[[^\]]+\]\s*\S+:\s*)?/, '').replace(/\s+(Also\s+)?[Ss]ee\s+https?:\/\/\S+.*$/s, '').trim();
+    const s = settings.get();
+    const name = s.cookiesFrom === 'file' ? 'the cookies file' : s.cookiesFrom ? s.cookiesFrom[0].toUpperCase() + s.cookiesFrom.slice(1) : '';
+    if (/could not (copy|find|open).*cookie|failed to decrypt|dpapi|cookie.*(database|locked)|permission denied.*cookies|unsupported browser/i.test(msg)) {
+      return { reason: 'signin-failed', error: `OpenClip Helper couldn’t read your YouTube sign-in from ${name}. ${/chrome|edge|brave|opera|vivaldi/.test(s.cookiesFrom) ? `Close ${name} completely and try again. If it still fails, choose Firefox or a cookies file in Settings, under YouTube sign-in.` : 'Check it in Settings, under YouTube sign-in.'}` };
+    }
+    if (/confirm you.?re not a bot|sign in to confirm|429|too many requests/i.test(msg)) {
+      return { reason: 'bot', error: s.cookiesFrom
+        ? `YouTube still asks to confirm you’re not a bot. Make sure you’re signed in to YouTube in ${name}, then try again. Or wait a few hours.`
+        : 'YouTube is asking this computer to confirm it’s not a bot. It does this after many downloads from one internet connection. In OpenClip Helper, open Settings and turn on YouTube sign-in. Or wait a few hours and try again.' };
+    }
+    return { reason: '', error: msg || 'yt-dlp couldn’t read this link.' };
+  }
+
   /** Run yt-dlp for a job (Cancel stops whichever run is going). */
   function run(job, args, onLine) {
     return new Promise((resolve) => {
       if (job.status === 'cancelled') return resolve({ code: -1 });
-      const proc = spawn(t().ytdlp, args, { windowsHide: true });
+      const proc = ytdlp(args);
       job.proc = proc;
       let buf = '';
       const feed = (chunk) => { buf += chunk.toString(); const lines = buf.split(/\r?\n|\r/); buf = lines.pop(); lines.forEach((l) => onLine?.(l)); };
@@ -202,7 +228,8 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         .map((f) => join(dir, f)).sort((a, b) => statSync(b).size - statSync(a).size);
       if (r.code !== 0 || !media.length) {
         job.status = 'error';
-        job.error = (r.error || job.log.filter((l) => /ERROR/.test(l)).pop()?.replace(/^ERROR:\s*(\[[^\]]+\]\s*\S+:\s*)?/, '') || `yt-dlp stopped (code ${r.code}).`);
+        const why = r.error ? null : job.log.filter((l) => /ERROR/.test(l)).pop();
+        job.error = r.error || (why ? explain(why).error : `yt-dlp stopped (code ${r.code}).`);
         job.finishedAt = Date.now();
         saveHistory();
         cleanup(job); // a failed download can't be continued: free the space now
@@ -311,7 +338,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
   const thumbs = new Map();
   async function readInfo(url) {
     const out = { data: '', err: '' };
-    const p = spawn(t().ytdlp, ['-J', '--no-playlist', '--', url], { windowsHide: true });
+    const p = ytdlp(['-J', '--no-playlist', '--', url]);
     const code = await new Promise((resolve) => {
       p.stdout.on('data', (c) => { out.data += c; });
       p.stderr.on('data', (c) => { out.err += c; });
@@ -319,7 +346,10 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
       p.on('close', (c) => { clearTimeout(timer); resolve(c); });
       p.on('error', (e) => { clearTimeout(timer); out.err = String(e); resolve(-1); });
     });
-    if (code !== 0) throw Object.assign(new Error((out.err.split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || 'yt-dlp couldn’t read this link.').replace(/^ERROR:\s*(\[[^\]]+\]\s*\S+:\s*)?/, '')), { code: 422 });
+    if (code !== 0) {
+      const e = explain(out.err.split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || out.err.trim().split(/\r?\n/).pop());
+      throw Object.assign(new Error(e.error), { code: 422, reason: e.reason });
+    }
     const j = JSON.parse(out.data);
     const fmts = Array.isArray(j.formats) ? j.formats : [];
     const video = fmts.filter((f) => f.vcodec && f.vcodec !== 'none' && f.height);
@@ -417,14 +447,17 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
       }
       if (req.method === 'GET' && path === '/status') { if (!t().ytdlp) tools.find(); return send(res, 200, status()); }
       if (req.method === 'GET' && path === '/jobs') return send(res, 200, { jobs: [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).map(publicJob) });
-      if (req.method === 'GET' && path === '/settings') return send(res, 200, settings.get());
+      // The folder and the YouTube sign-in are chosen in the helper's own window, never by a website (which doesn't see them either).
+      // No Origin = the helper's own page (a same-site GET) or a program on this computer, never a website.
+      const forPage = (v) => { if (!origin || isSelf(origin)) return v; const o = { ...v }; for (const k of PRIVATE_KEYS) delete o[k]; return o; };
+      if (req.method === 'GET' && path === '/settings') return send(res, 200, forPage(settings.get()));
       if (post && path === '/settings') {
         const patch = await readBody(req);
-        // The folder is chosen in the helper (its window or the folder chooser), never by a website.
-        if (!isSelf(origin)) delete patch.folder;
+        if (!isSelf(origin)) for (const k of PRIVATE_KEYS) delete patch[k];
+        if ('cookiesFrom' in patch && patch.cookiesFrom !== '' && patch.cookiesFrom !== 'file' && !BROWSERS.includes(patch.cookiesFrom)) delete patch.cookiesFrom;
         const next = settings.set(patch);
         hooks.onSettings?.(next);
-        return send(res, 200, next);
+        return send(res, 200, forPage(next));
       }
       if (post && path === '/app-update') {
         // Only the helper's own window can check for or install an app update.
@@ -456,7 +489,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         let u; try { u = new URL(String(url)); } catch { return send(res, 400, { error: 'That isn’t a link.' }); }
         if (!/^https?:$/.test(u.protocol)) return send(res, 400, { error: 'Only http and https links.' });
         if (needTools(res)) return;
-        try { return send(res, 200, await readInfo(u.toString())); } catch (e) { return send(res, e.code || 500, { error: e.message }); }
+        try { return send(res, 200, await readInfo(u.toString())); } catch (e) { return send(res, e.code || 500, { error: e.message, reason: e.reason || '' }); }
       }
       if (post && path === '/download') {
         const body = await readBody(req);

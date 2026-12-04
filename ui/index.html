@@ -25,6 +25,8 @@
   section { background: var(--panel); border-radius: 14px; padding: 16px; margin-bottom: 14px; border: 1px solid var(--line); }
   h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .cons { margin: 0 0 10px; padding-left: 18px; }
+  .cons li { margin: 2px 0; }
   input[type=url], input[type=text], select { background: var(--input); color: var(--text); border: 1px solid var(--line); border-radius: 9px; height: 38px; padding: 0 12px; font: inherit; outline: none; }
   input[type=url]:focus, input[type=text]:focus, select:focus { border-color: var(--accent); }
   input[type=url] { flex: 1; min-width: 200px; }
@@ -153,6 +155,14 @@
       <button id="read-btn" class="primary" type="submit">Get options</button>
     </form>
     <p id="read-err" class="err hidden" role="alert"></p>
+    <div id="bot-fix" class="row hidden" style="margin-top:8px">
+      <span class="note" style="margin:0">Use the YouTube sign-in from</span>
+      <select data-set="cookiesFrom" aria-label="Use the YouTube sign-in from">
+          <option value="">Off</option><option value="firefox">Firefox</option><option value="chrome">Chrome</option><option value="edge">Microsoft Edge</option>
+          <option value="brave">Brave</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option><option value="file">A cookies.txt file</option>
+        </select>
+      <button class="small" type="button" id="bot-retry">Try again</button>
+    </div>
     <div id="choice" class="hidden">
       <p class="meta" id="info"></p>
       <p class="label">Quality</p>
@@ -236,6 +246,22 @@
       <label class="switch"><input type="checkbox" role="switch" data-set="startWithWindows" aria-label="Start with Windows" /><span></span></label>
     </div>
     <div class="set">
+      <div><div class="t">YouTube sign-in</div><div class="d">When YouTube says “confirm you’re not a bot”, use your YouTube sign-in from a browser on this computer. Sign in to YouTube in that browser first.</div></div>
+      <select id="s-cookies" data-set="cookiesFrom" aria-label="Use the YouTube sign-in from">
+          <option value="">Off</option><option value="firefox">Firefox</option><option value="chrome">Chrome</option><option value="edge">Microsoft Edge</option>
+          <option value="brave">Brave</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option><option value="file">A cookies.txt file</option>
+        </select>
+    </div>
+    <div id="cookies-file-row" class="row hidden" style="padding-bottom:10px">
+      <label for="s-cookies-file" class="hidden">Path to cookies.txt</label>
+      <input id="s-cookies-file" type="text" data-set="cookiesFile" style="flex:1" placeholder="C:\Users\you\Downloads\cookies.txt" />
+    </div>
+    <ul id="cookies-cons" class="note cons hidden">
+      <li>Chrome, Edge, Brave, Opera and Vivaldi must be fully closed while you download, and recent versions may still refuse. Firefox works best.</li>
+      <li>Downloads are made as your YouTube account. Heavy downloading can get an account limited, so a spare account is safer.</li>
+      <li>Your sign-in stays on this computer. OpenClip and websites never see it.</li>
+    </ul>
+    <div class="set">
       <div><div class="t">Keep yt-dlp up to date</div><div class="d">Sites change often; an old yt-dlp stops working. Checks once a day.</div></div>
       <label class="switch"><input type="checkbox" role="switch" data-set="autoUpdate" aria-label="Keep yt-dlp up to date" /><span></span></label>
     </div>
@@ -257,7 +283,7 @@ const $ = (id) => document.getElementById(id);
 const api = async (path, body) => {
   const res = await fetch(path, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { reason: data.reason || '' });
   return data;
 };
 let status = null, settings = null, info = null, quality = '1080', link = '';
@@ -346,16 +372,21 @@ async function loadSettings() {
   $('dl-btn').title = settings.agreed ? '' : 'Confirm the note at the top first';
   for (const el of document.querySelectorAll('[data-set]')) {
     const v = settings[el.dataset.set];
-    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? '';
   }
+  showSignIn();
 }
 for (const el of document.querySelectorAll('[data-set]')) {
   el.addEventListener('change', async () => {
     const k = el.dataset.set;
     const v = el.type === 'checkbox' ? el.checked : el.value.trim();
     settings = await api('/settings', { [k]: v });
+    for (const o of document.querySelectorAll(`[data-set="${k}"]`)) if (o !== el && o.type !== 'checkbox') o.value = settings[k] ?? '';
+    showSignIn();
+    if (k === 'cookiesFrom' && v === 'file' && el.closest('#bot-fix')) { $('tab-settings').click(); $('s-cookies-file').focus(); }
   });
 }
+$('bot-retry').onclick = () => $('link-form').requestSubmit();
 
 async function pickFolder() {
   if (!status?.canPickFolder) { $('folder-type').classList.remove('hidden'); $('folder-input').focus(); return; }
@@ -378,7 +409,16 @@ $('update-btn').onclick = async () => {
   $('tools-msg').classList.remove('hidden'); btn.disabled = false; btn.textContent = 'Update yt-dlp'; void loadStatus();
 };
 
-function showError(msg) { const el = $('read-err'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
+function showError(msg, reason) {
+  const el = $('read-err'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg);
+  $('bot-fix').classList.toggle('hidden', !(msg && (reason === 'bot' || reason === 'signin-failed')));
+}
+/** Show the file path and the downsides only when the sign-in is on. */
+function showSignIn() {
+  const v = settings?.cookiesFrom || '';
+  $('cookies-file-row').classList.toggle('hidden', v !== 'file');
+  $('cookies-cons').classList.toggle('hidden', !v);
+}
 
 $('link-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -389,7 +429,7 @@ $('link-form').onsubmit = async (e) => {
   try {
     info = await api('/info', { url: link });
     renderChoice();
-  } catch (err) { showError(err.message); }
+  } catch (err) { showError(err.message, err.reason); }
   btn.disabled = false; btn.textContent = 'Get options';
 };
 
