@@ -50,6 +50,8 @@
   .err { color: var(--err); font-size: 13px; margin: 8px 0 0; }
   .check { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
   .check input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .time { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .time input { width: 96px; font-variant-numeric: tabular-nums; }
   .set { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; border-top: 1px solid var(--line); }
   .set:first-of-type { border-top: 0; padding-top: 0; }
   .set .t { font-size: 14px; }
@@ -162,6 +164,16 @@
         <select id="subs-lang"></select>
       </div>
       <p id="subs-none" class="note hidden">This video has no subtitles.</p>
+      <p class="label">Part of the video</p>
+      <label class="check"><input id="part-on" type="checkbox" /> Only download a part</label>
+      <div id="part-box" class="hidden">
+        <div class="row">
+          <label class="time">From <input id="part-from" type="text" inputmode="numeric" placeholder="0:00" autocomplete="off" /></label>
+          <label class="time">To <input id="part-to" type="text" inputmode="numeric" placeholder="1:30" autocomplete="off" /></label>
+          <label class="check"><input id="part-exact" type="checkbox" /> Cut exactly (slower)</label>
+        </div>
+        <p class="note" id="part-note">Times like 1:30 or 1:02:45.</p>
+      </div>
       <p class="label">Save to</p>
       <div class="row"><span id="dl-folder" class="folder"></span><button type="button" class="small" data-act="pick">Change</button></div>
       <div class="row" style="margin-top:14px"><button id="dl-btn" class="primary">Download</button><button id="dl-cancel" type="button">Cancel</button></div>
@@ -289,6 +301,15 @@ function renderAppUpdate(u) {
   btn.dataset.action = ready ? 'install' : 'check';
 }
 
+/** "1:30" -> 90, "1:02:45" -> 3765, "90" -> 90, "1m30s" -> 90; null when it isn't a time. */
+function parseTime(v) {
+  v = String(v || '').trim().toLowerCase();
+  if (!v) return null;
+  const hms = v.match(/^(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?$/);
+  if (hms && (hms[1] || hms[2] || hms[3])) return (Number(hms[1] || 0) * 3600) + (Number(hms[2] || 0) * 60) + Number(hms[3] || 0);
+  if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(v)) return null;
+  return v.split(':').reduce((t, x) => t * 60 + Number(x), 0);
+}
 const fmtDur = (s) => s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '';
 const qLabel = (q) => q === 'best' ? 'Best' : q === 'audio' ? 'Audio only (MP3)' : Number(q) >= 2160 ? '4K' : `${q}p`;
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -395,14 +416,29 @@ function renderChoice() {
   $('subs-on').disabled = !has; sel.disabled = !has;
   sel.classList.toggle('hidden', !has);
   $('subs-none').classList.toggle('hidden', has);
+  $('part-on').checked = false; $('part-box').classList.add('hidden'); $('part-from').value = ''; $('part-to').value = ''; $('part-exact').checked = false;
+  $('part-to').placeholder = info.duration ? fmtDur(info.duration) : '1:30';
+  $('part-note').textContent = `Times like 1:30 or 1:02:45.${info.duration ? ` The video is ${fmtDur(info.duration)} long.` : ''} Needs ffmpeg.`;
   $('choice').classList.remove('hidden');
 }
 $('dl-cancel').onclick = () => { $('choice').classList.add('hidden'); info = null; };
+$('part-on').onchange = () => { $('part-box').classList.toggle('hidden', !$('part-on').checked); if ($('part-on').checked) $('part-from').focus(); };
+/** The part between From and To, or an error to show. */
+function readPart() {
+  if (!$('part-on').checked) return { section: null };
+  const a = parseTime($('part-from').value || '0'), b = parseTime($('part-to').value || (info.duration ? String(info.duration) : ''));
+  if (a == null || b == null) return { error: 'Write From and To like 1:30 or 1:02:45.' };
+  if (info.duration && b > info.duration + 1) return { error: `To is after the end of the video (${fmtDur(info.duration)}).` };
+  if (b - a < 1) return { error: 'To must be after From.' };
+  return { section: { start: a, end: Math.min(b, info.duration || b), exact: $('part-exact').checked } };
+}
 $('dl-btn').onclick = async () => {
   const subsOn = $('subs-on').checked && info.subs.length;
   const s = info.subs.find((x) => x.code === $('subs-lang').value);
+  const part = readPart();
+  if (part.error) { showError(part.error); return; }
   try {
-    await api('/download', { url: link, quality, forSite: false, subs: subsOn ? { lang: s.code, auto: settings.autoSubs || s.auto } : null });
+    await api('/download', { url: link, quality, forSite: false, subs: subsOn ? { lang: s.code, auto: settings.autoSubs || s.auto } : null, section: part.section });
     $('choice').classList.add('hidden'); $('link').value = ''; info = null;
     showView('list');
     void loadJobs();

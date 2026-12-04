@@ -1,7 +1,7 @@
 {
   "name": "openclip-helper",
   "productName": "OpenClip Helper",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Gets videos from YouTube, TikTok and Instagram links for OpenClip",
   "author": "OpenClip",
   "license": "MIT",

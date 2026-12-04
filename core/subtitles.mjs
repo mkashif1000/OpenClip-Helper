@@ -37,7 +37,8 @@ export function parseVtt(text) {
   return cues;
 }
 
-export function cuesToSrt(cues, { rolling = false } = {}) {
+/** Clean cues: YouTube's automatic captions repeat each line as the next one rolls in (rolling); no overlaps. */
+export function cleanCues(cues, { rolling = false } = {}) {
   const out = [];
   let prevLines = [];
   for (const c of cues) {
@@ -53,7 +54,30 @@ export function cuesToSrt(cues, { rolling = false } = {}) {
   }
   // No overlaps: a cue ends where the next begins.
   for (let k = 0; k < out.length - 1; k++) if (out[k].end > out[k + 1].start) out[k].end = out[k + 1].start;
-  return out.map((c, k) => `${k + 1}\r\n${srtTime(c.start)} --> ${srtTime(c.end)}\r\n${c.text.replace(/\n/g, '\r\n')}\r\n`).join('\r\n');
+  return out;
+}
+
+/** Only the cues inside [start, end] seconds, moved so the part starts at 0. */
+export function sliceCues(cues, start, end) {
+  return cues.filter((c) => c.end > start && c.start < end)
+    .map((c) => ({ start: Math.max(0, c.start - start), end: Math.min(end, c.end) - start, text: c.text }));
+}
+
+export const toSrt = (cues) => cues.map((c, k) => `${k + 1}\r\n${srtTime(c.start)} --> ${srtTime(c.end)}\r\n${c.text.replace(/\n/g, '\r\n')}\r\n`).join('\r\n');
+
+export function cuesToSrt(cues, opts = {}) { return toSrt(cleanCues(cues, opts)); }
+
+/** SRT text -> cues (for .srt files a site gives directly). */
+export function parseSrt(text) {
+  const out = [];
+  for (const block of text.replace(/^\uFEFF/, '').split(/\r?\n\r?\n/)) {
+    const lines = block.split(/\r?\n/).filter(Boolean);
+    const i = lines.findIndex((l) => l.includes('-->'));
+    if (i < 0) continue;
+    const [a, b] = lines[i].split('-->').map((x) => toSec(x.trim().split(/\s/)[0].replace(',', '.')));
+    out.push({ start: a, end: b, lines: lines.slice(i + 1) });
+  }
+  return out;
 }
 
 export const vttToSrt = (vtt, opts) => cuesToSrt(parseVtt(vtt), opts);

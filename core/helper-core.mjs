@@ -11,6 +11,7 @@
  *   POST /download {url, quality, subs, save, forSite}
  *   GET  /job/:id                progress (percent, speed, time left)
  *   GET  /job/:id/file           the finished video (for the website)
+ *   GET  /job/:id/subs           its subtitles as timed lines (OpenClip can use them instead of transcribing)
  *   POST /job/:id/cancel
  *   POST /job/:id/pause  POST /job/:id/resume   (yt-dlp carries on from where it stopped)
  *   GET  /jobs                   every download (the app window)
@@ -30,9 +31,9 @@ import { basename, extname, join, parse } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createTools } from './tools.mjs';
 import { createSettings } from './settings.mjs';
-import { vttToSrt } from './subtitles.mjs';
+import { cleanCues, parseSrt, parseVtt, sliceCues, toSrt } from './subtitles.mjs';
 
-export const VERSION = 5;
+export const VERSION = 6;
 /** The hosted OpenClip site. Other sites can't use the helper. */
 export const LIVE_ORIGINS = ['https://open-clip-frontend-rlxu.vercel.app'];
 const MEDIA = /\.(mp4|mkv|webm|mov|m4a|mp3|opus|ogg)$/i;
@@ -122,22 +123,29 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
 
   const publicJob = (j) => ({
     id: j.id, url: j.url, title: j.title, status: j.status, pct: j.pct, speed: j.speed, eta: j.eta, size: j.size,
-    quality: j.quality, forSite: j.forSite, savedTo: j.savedTo, savedSubs: j.savedSubs, warning: j.warning, error: j.error, startedAt: j.startedAt, finishedAt: j.finishedAt,
+    quality: j.quality, forSite: j.forSite, savedTo: j.savedTo, savedSubs: j.savedSubs, warning: j.warning, error: j.error, startedAt: j.startedAt, finishedAt: j.finishedAt, section: j.section || null, hasSubs: !!j.cues?.some((c) => c.cues.length),
     // Is the saved copy still where it was put?
     fileExists: !!j.savedTo && existsSync(j.savedTo), subsExist: (j.savedSubs || []).filter((x) => existsSync(x)).length,
   });
 
-  async function startJob({ url, quality, subs, save, forSite }) {
+  /** 75 -> "1m15s", 3725 -> "1h02m05s" (for file names: no colons on Windows). */
+  const stamp = (sec) => { const t = Math.round(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return h ? `${h}h${String(m).padStart(2, '0')}m${String(x).padStart(2, '0')}s` : `${m}m${String(x).padStart(2, '0')}s`; };
+
+  async function startJob({ url, quality, subs, save, forSite, section }) {
     const id = randomBytes(6).toString('hex');
     const dir = mkdtempSync(join(tmpdir(), 'openclip-link-'));
     const s = settings.get();
     const job = {
       id, url, dir, quality: String(quality || s.quality), forSite: !!forSite, save: !!save, subs, status: 'downloading', pct: 0, speed: '', eta: '', size: '',
-      title: '', error: '', warning: '', file: '', savedTo: '', savedSubs: [], proc: null, log: [], part: 0, parts: [], wake: null, startedAt: Date.now(), finishedAt: 0,
+      section: section || null, cues: [], title: '', error: '', warning: '', file: '', savedTo: '', savedSubs: [], proc: null, log: [], part: 0, parts: [], wake: null, startedAt: Date.now(), finishedAt: 0,
     };
     jobs.set(id, job);
     const hasFf = !!t().ffmpeg;
-    const args = ['--no-playlist', '--newline', '--no-mtime', '-f', formatFor(job.quality), '-o', join(dir, '%(title).120B.%(ext)s')];
+    // A part of the video: "Title (from 1m30s to 5m00s).mp4".
+    const part = section ? ` (from ${stamp(section.start)} to ${stamp(section.end)})` : '';
+    const args = ['--no-playlist', '--newline', '--no-mtime', '-f', formatFor(job.quality), '-o', join(dir, `%(title).110B${part}.%(ext)s`)];
+    // Only the part between From and To (yt-dlp asks ffmpeg for just that stretch). Exact cuts re-encode around the cut points: slower, frame-accurate.
+    if (section) { args.push('--download-sections', `*${section.start}-${section.end}`); if (section.exact) args.push('--force-keyframes-at-cuts'); }
     if (process.platform === 'win32') args.push('--windows-filenames');
     if (job.quality === 'audio') { if (hasFf) args.push('-x', '--audio-format', 'mp3'); }
     else if (hasFf) args.push('--merge-output-format', 'mp4');
@@ -162,6 +170,18 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         if (m[3]) job.speed = m[3].replace(/\s+/g, '');
         if (m[4]) job.eta = m[4];
         if (m[2] && job.part <= 1) job.size = m[2].replace(/\s+/g, '');
+      }
+      // A part goes through ffmpeg, which reports how far it is as time=HH:MM:SS.ss
+      if (section) {
+        const tm = line.match(/time=(\d+):(\d+):([\d.]+)/);
+        if (tm) {
+          const done = Number(tm[1]) * 3600 + Number(tm[2]) * 60 + Number(tm[3]);
+          job.pct = Math.max(job.pct, Math.min(99, (done / (section.end - section.start)) * 100));
+          const sp = line.match(/speed=\s*([\d.]+)x/);
+          if (sp) job.speed = `${sp[1]}× real time`;
+        }
+        const sz = line.match(/size=\s*([\d.]+\s*\w+)/);
+        if (sz) job.size = sz[1].replace(/\s+/g, '').replace(/KiB$|kB$/, ' KB');
       }
       if (/\[Merger\]|\[VideoConvertor\]|\[ExtractAudio\]/.test(line)) job.status = 'merging';
     };
@@ -211,21 +231,28 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
           const lang = (f.match(/\.([\w-]+)\.(vtt|srt)$/i)?.[1] || job.subs.lang).replace(/-orig$/, '');
           const out = join(dir, `${job.title}.${lang}.srt`);
           const text = readFileSync(src, 'utf8');
-          writeFileSync(out, /\.vtt$/i.test(f) ? '﻿' + vttToSrt(text, { rolling }) : text);
+          const vtt = /\.vtt$/i.test(f);
+          let cues = cleanCues(vtt ? parseVtt(text) : parseSrt(text), { rolling: vtt && rolling });
+          // A part of the video: only its lines, timed from the start of the part.
+          if (job.section) cues = sliceCues(cues, job.section.start, job.section.end);
+          job.cues.push({ lang, automatic: rolling, cues });
+          writeFileSync(out, '﻿' + toSrt(cues));
           srts.push(out);
         }
         if (!srts.length) job.warning = `This video has no ${job.subs.auto ? '' : 'written '}subtitles in “${job.subs.lang}”.`;
       }
 
       // Copies in your folder.
-      if (job.save || srts.length) {
+      // Subtitles asked for only to use in OpenClip (save: false) aren't copied to the folder.
+      const keepSubs = job.subs?.save !== false;
+      if (job.save || (keepSubs && srts.length)) {
         job.status = 'saving';
         try {
           const folder = settings.get().folder;
           mkdirSync(folder, { recursive: true });
           if (job.save) { job.savedTo = freeName(folder, basename(job.file)); copyFileSync(job.file, job.savedTo); }
           const stem = job.savedTo ? parse(job.savedTo).name : job.title;
-          for (const s of srts) {
+          for (const s of keepSubs ? srts : []) {
             const lang = s.match(/\.([\w-]+)\.srt$/)?.[1] || 'sub';
             let dest = join(folder, `${stem}.${lang}.srt`);
             for (let k = 2; existsSync(dest); k++) dest = join(folder, `${stem} (${k}).${lang}.srt`);
@@ -330,7 +357,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
     const s = settings.get();
     return {
       ok: true, version: VERSION, app: !!hooks.isApp, ytdlp: t().ytdlpVersion, ffmpeg: !!t().ffmpeg,
-      features: ['subs', 'save', 'progress', 'folder', 'thumb', 'pause', 'history'], folder: s.folder, keepCopy: s.keepCopy,
+      features: ['subs', 'save', 'progress', 'folder', 'thumb', 'pause', 'history', 'section', 'transcript'], folder: s.folder, keepCopy: s.keepCopy,
       subtitles: s.subtitles, subLang: s.subLang, autoSubs: s.autoSubs, canPickFolder: !!hooks.pickFolder, setup: t().setup,
       appUpdate: hooks.appUpdate?.() ?? null,
     };
@@ -442,9 +469,17 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         if (!/^(best|audio|\d{3,4})$/.test(quality)) return send(res, 400, { error: 'Unknown quality.' });
         const forSite = body.forSite ?? !isSelf(origin);
         const lang = typeof body.subs?.lang === 'string' ? body.subs.lang.slice(0, 20).replace(/[^\w-]/g, '') : '';
-        const subs = lang ? { lang, auto: body.subs.auto !== false } : null;
+        const subs = lang ? { lang, auto: body.subs.auto !== false, save: body.subs.save !== false } : null;
+        // From/To in seconds; a part needs ffmpeg.
+        let section = null;
+        if (body.section && typeof body.section === 'object') {
+          const a = Math.max(0, Number(body.section.start) || 0), b = Number(body.section.end);
+          if (!Number.isFinite(b) || b - a < 1) return send(res, 400, { error: 'To must be at least a second after From.' });
+          if (!t().ffmpeg) return send(res, 412, { error: 'Downloading part of a video needs ffmpeg. In OpenClip Helper, open Settings and press Reinstall.' });
+          section = { start: Math.round(a * 100) / 100, end: Math.round(b * 100) / 100, exact: !!body.section.exact };
+        }
         const save = forSite ? !!(body.save ?? s.keepCopy) : true;
-        const job = await startJob({ url: u.toString(), quality, subs, save, forSite });
+        const job = await startJob({ url: u.toString(), quality, subs, save, forSite, section });
         return send(res, 200, { id: job.id });
       }
       // Tidying the list and deleting files: only from the helper's own window.
@@ -454,7 +489,7 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         saveHistory();
         return send(res, 200, { ok: true });
       }
-      const m = path.match(/^\/job\/([a-f0-9]+)(\/file|\/cancel|\/pause|\/resume|\/remove|\/delete)?$/);
+      const m = path.match(/^\/job\/([a-f0-9]+)(\/file|\/subs|\/cancel|\/pause|\/resume|\/remove|\/delete)?$/);
       const job = m && jobs.get(m[1]);
       if (!job) return send(res, 404, { error: 'Unknown download.' });
       if (req.method === 'GET' && !m[2]) return send(res, 200, publicJob(job));
@@ -496,6 +531,12 @@ export function createHelper({ dataDir, port = Number(process.env.OPENCLIP_HELPE
         if (!job.wake) return send(res, 409, { error: 'Still pausing, try again in a moment.' });
         job.wake();
         return send(res, 200, { ...publicJob(job), status: 'downloading' });
+      }
+      if (req.method === 'GET' && m[2] === '/subs') {
+        if (job.status !== 'done') return send(res, 409, { error: 'The download isn’t finished.' });
+        const first = job.cues[0];
+        if (!first?.cues.length) return send(res, 404, { error: 'This video has no subtitles in that language.' });
+        return send(res, 200, { lang: first.lang, automatic: !!first.automatic, cues: first.cues });
       }
       if (req.method === 'GET' && m[2] === '/file' && job.status === 'done' && job.file && existsSync(job.file)) {
         const size = statSync(job.file).size;
